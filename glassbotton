@@ -1,0 +1,322 @@
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
+import 'package:flutter/services.dart';
+
+/// A 50×50 liquid-glass check button with rubber-band dragging.
+///
+/// The button deforms toward the pointer but remains anchored in place, then
+/// returns with a spring. Drop this file into `lib/` and use:
+/// `const StretchyGlassButton(onPressed: yourCallback)`.
+class StretchyGlassButton extends StatefulWidget {
+  const StretchyGlassButton({
+    super.key,
+    this.onPressed,
+    this.size = 50,
+    this.color = const Color(0xFF0088FF),
+    this.maxDrag = 92,
+  });
+
+  final VoidCallback? onPressed;
+  final double size;
+  final Color color;
+  final double maxDrag;
+
+  @override
+  State<StretchyGlassButton> createState() =>
+      _StretchyGlassButtonState();
+}
+
+class _StretchyGlassButtonState extends State<StretchyGlassButton>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _spring;
+  Offset _rawDrag = Offset.zero;
+  Offset _releaseDrag = Offset.zero;
+  bool _dragging = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _spring = AnimationController.unbounded(vsync: this)
+      ..addListener(() {
+        setState(() {
+          _rawDrag = Offset.lerp(
+            _releaseDrag,
+            Offset.zero,
+            _spring.value.clamp(0.0, 1.0),
+          )!;
+        });
+      });
+  }
+
+  @override
+  void dispose() {
+    _spring.dispose();
+    super.dispose();
+  }
+
+  Offset get _rubberDrag {
+    final distance = _rawDrag.distance;
+    if (distance == 0) return Offset.zero;
+    final rubberDistance =
+        widget.maxDrag * (1 - math.exp(-distance / 112));
+    return _rawDrag * (rubberDistance / distance);
+  }
+
+  void _onPanStart(DragStartDetails details) {
+    _spring.stop();
+    setState(() {
+      _rawDrag = Offset.zero;
+      _dragging = true;
+    });
+  }
+
+  void _onPanUpdate(DragUpdateDetails details) {
+    setState(() => _rawDrag += details.delta);
+  }
+
+  void _release({required bool cancelled}) {
+    final wasTap = _rawDrag.distance < 7;
+    _releaseDrag = _rawDrag;
+    setState(() => _dragging = false);
+
+    _spring
+      ..value = 0
+      ..animateWith(
+        SpringSimulation(
+          const SpringDescription(
+            mass: 1,
+            stiffness: 410,
+            damping: 24,
+          ),
+          0,
+          1,
+          0,
+        ),
+      );
+
+    if (wasTap && !cancelled) {
+      HapticFeedback.lightImpact();
+      widget.onPressed?.call();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final drag = _rubberDrag;
+    final amount = (drag.distance / widget.maxDrag).clamp(0.0, 1.0);
+    final angle = drag == Offset.zero ? 0.0 : math.atan2(drag.dy, drag.dx);
+    final scaleX = 1 + amount * .78;
+    final scaleY = 1 - amount * .18;
+
+    return SizedBox.square(
+      dimension: widget.size + 32,
+      child: Center(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onPanStart: _onPanStart,
+          onPanUpdate: _onPanUpdate,
+          onPanEnd: (_) => _release(cancelled: false),
+          onPanCancel: () => _release(cancelled: true),
+          child: Transform.translate(
+            offset: drag * .085,
+            child: Transform.rotate(
+              angle: angle,
+              child: Transform.scale(
+                scaleX: scaleX,
+                scaleY: scaleY,
+                child: _LiquidGlassSurface(
+                  size: widget.size,
+                  color: widget.color,
+                  pressed: _dragging,
+                  lightAngle: angle,
+                  stretch: amount,
+                  child: Transform.scale(
+                    scaleX: 1 / scaleX,
+                    scaleY: 1 / scaleY,
+                    child: Transform.rotate(
+                      angle: -angle,
+                      child: Icon(
+                        Icons.check_rounded,
+                        size: widget.size * .5,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _LiquidGlassSurface extends StatelessWidget {
+  const _LiquidGlassSurface({
+    required this.size,
+    required this.color,
+    required this.pressed,
+    required this.lightAngle,
+    required this.stretch,
+    required this.child,
+  });
+
+  final double size;
+  final Color color;
+  final bool pressed;
+  final double lightAngle;
+  final double stretch;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        boxShadow: [
+          BoxShadow(
+            color: color.withValues(alpha: pressed ? .25 : .38),
+            blurRadius: pressed ? 18 : 26,
+            offset: const Offset(0, 10),
+          ),
+          const BoxShadow(
+            color: Color(0x0D000000),
+            blurRadius: 15,
+            offset: Offset(0, 8),
+          ),
+        ],
+      ),
+      child: ClipOval(
+        child: BackdropFilter(
+          filter: ui.ImageFilter.blur(sigmaX: 8, sigmaY: 8),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  Colors.white.withValues(alpha: .22),
+                  color.withValues(alpha: .64),
+                  Color.lerp(color, Colors.black, .12)!
+                      .withValues(alpha: .76),
+                ],
+              ),
+            ),
+            child: CustomPaint(
+              foregroundPainter: _LiquidGlassPainter(
+                lightAngle: lightAngle,
+                stretch: stretch,
+              ),
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  Positioned(
+                    left: 4,
+                    right: 4,
+                    top: 2,
+                    height: size * .42,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(size),
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            Colors.white.withValues(alpha: .30),
+                            Colors.transparent,
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  child,
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _LiquidGlassPainter extends CustomPainter {
+  const _LiquidGlassPainter({
+    required this.lightAngle,
+    required this.stretch,
+  });
+
+  final double lightAngle;
+  final double stretch;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    final insetRect = rect.deflate(.8);
+    final center = rect.center;
+
+    // A directional edge shader makes the bright rim follow the user's pull.
+    final rimPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.35
+      ..shader = SweepGradient(
+        transform: GradientRotation(lightAngle),
+        colors: const [
+          Color(0xF5FFFFFF),
+          Color(0x2BFFFFFF),
+          Color(0x52002A7A),
+          Color(0x28FFFFFF),
+          Color(0xF5FFFFFF),
+        ],
+        stops: const [0, .22, .5, .76, 1],
+      ).createShader(rect);
+    canvas.drawOval(insetRect, rimPaint);
+
+    // The small caustic is the refracted highlight seen inside thick glass.
+    final highlightCenter = center +
+        Offset(
+          math.cos(lightAngle + math.pi) * size.width * .15,
+          math.sin(lightAngle + math.pi) * size.height * .15,
+        );
+    final causticRect = Rect.fromCenter(
+      center: highlightCenter,
+      width: size.width * (.66 + stretch * .1),
+      height: size.height * .52,
+    );
+    final causticPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.8
+      ..strokeCap = StrokeCap.round
+      ..color = Colors.white.withValues(alpha: .44);
+    canvas.drawArc(
+      causticRect,
+      math.pi * 1.06 + lightAngle,
+      math.pi * .72,
+      false,
+      causticPaint,
+    );
+
+    final innerShade = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.2
+      ..color = const Color(0x35001E68);
+    canvas.drawArc(
+      rect.deflate(2.2),
+      -.12 + lightAngle,
+      math.pi * .84,
+      false,
+      innerShade,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _LiquidGlassPainter oldDelegate) {
+    return oldDelegate.lightAngle != lightAngle ||
+        oldDelegate.stretch != stretch;
+  }
+}

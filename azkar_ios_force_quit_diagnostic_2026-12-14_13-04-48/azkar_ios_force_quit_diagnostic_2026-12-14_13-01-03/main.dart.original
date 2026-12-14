@@ -1,0 +1,2261 @@
+import 'package:flutter/material.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
+import 'package:flutter/services.dart'; 
+import 'dart:math'; 
+import 'dart:convert'; // ضروري لتحويل قوائم الأذكار إلى نص JSON لحفظها
+import 'package:flutter_svg/flutter_svg.dart'; // إضافة مكتبة SVG
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:adhan/adhan.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:flutter_compass/flutter_compass.dart'; // لمكتبة البوصلة
+import 'package:permission_handler/permission_handler.dart';
+import 'package:timezone/data/latest_all.dart' as tz;
+import 'package:timezone/timezone.dart' as tz;
+import 'package:hijri/hijri_calendar.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:intl/intl.dart' hide TextDirection;
+import 'package:intl/date_symbol_data_local.dart';
+import 'screens/mushaf_screen.dart'; // استيراد شاشة المصحف الجديدة
+import 'screens/quran_screen.dart'; // استيراد شاشة القرآن الجديدة
+import 'screens/hifz_screen.dart'; // استيراد شاشة حفظ القرآن الجديدة
+import 'screens/about_quran_screen.dart'; // استيراد الشاشة الجديدة
+import 'utils/arabic_utils.dart';
+import 'screens/azkar_details_screen.dart';
+import 'dart:async';
+import 'dart:io';
+import 'package:sensors_plus/sensors_plus.dart'; // إضافة مكتبة الحساسات
+import 'package:azkar_muslim/state/app_state.dart'; // استيراد الحالة الجديدة
+import 'widgets/liquid_glass.dart';
+import 'services/app_icon_service.dart';
+
+final FlutterLocalNotificationsPlugin flutterLocalNotificationsPlugin = FlutterLocalNotificationsPlugin();
+
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  
+  tz.initializeTimeZones(); // تهيئة أوقات المناطق الزمنية
+  await initializeDateFormatting('ar', null); // تهيئة اللغة العربية للوقت
+
+  HijriCalendar.setLocal('ar'); // ضبط تقويم الهجري للغة العربية
+  // DIAGNOSTIC: AppIconService disabled temporarily by diagnose_ios_reopen_crash_device_v2.sh
+
+  // تحميل الثيم المفضل؛ النسخة الجديدة تتبع نظام الهاتف افتراضياً.
+  final prefs = await SharedPreferences.getInstance();
+  final savedThemeMode = prefs.getString('theme_mode');
+  themeNotifier.value = switch (savedThemeMode) {
+    'dark' => ThemeMode.dark,
+    'light' => ThemeMode.light,
+    _ => ThemeMode.system,
+  };
+  
+  customKeyboardNotifier.value = prefs.getBool('use_custom_keyboard') ?? false;
+  glassOpacityNotifier.value = prefs.getDouble('glass_opacity') ?? 0.44;
+  appFontScaleNotifier.value = prefs.getDouble('app_font_scale') ?? 1.0;
+
+  // تحميل لون السبحة المفضل
+  final int? savedColor = prefs.getInt('bead_color');
+  if (savedColor != null) {
+    beadColorNotifier.value = Color(savedColor);
+  }
+  
+  // إعداد الإشعارات المحلية
+  const AndroidInitializationSettings initializationSettingsAndroid = 
+      AndroidInitializationSettings('@mipmap/ic_launcher');
+  
+  const DarwinInitializationSettings initializationSettingsIOS = DarwinInitializationSettings();
+  const InitializationSettings initializationSettings = 
+      InitializationSettings(android: initializationSettingsAndroid, iOS: initializationSettingsIOS);
+
+  await flutterLocalNotificationsPlugin.initialize(initializationSettings);
+  await flutterLocalNotificationsPlugin
+      .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
+      ?.requestNotificationsPermission();
+
+  await LiquidGlassWidgets.initialize();
+  runApp(LiquidGlassWidgets.wrap(
+    child: const AzkarApp(),
+    brightnessResolver: Theme.maybeBrightnessOf,
+  ));
+}
+
+class AzkarApp extends StatelessWidget {
+  const AzkarApp({super.key});
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<ThemeMode>(
+      valueListenable: themeNotifier,
+      builder: (_, ThemeMode currentMode, __) {
+        return ValueListenableBuilder<double>(
+          valueListenable: appFontScaleNotifier,
+          builder: (context, fontScale, _) => MaterialApp(
+          title: 'عِبَادُ الرَّحْمَنِ',
+          debugShowCheckedModeBanner: false,
+          themeMode: currentMode,
+          theme: ThemeData(
+            colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF1976D2), brightness: Brightness.light),
+            useMaterial3: true,
+            fontFamily: 'Tajawal',
+            brightness: Brightness.light,
+            switchTheme: SwitchThemeData(
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              padding: EdgeInsets.zero,
+              thumbColor: const WidgetStatePropertyAll(Colors.white),
+              trackColor: WidgetStateProperty.resolveWith((states) => states.contains(WidgetState.selected) ? const Color(0xFF34C759) : const Color(0xFFE5E5EA)),
+              trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
+              trackOutlineWidth: const WidgetStatePropertyAll(0),
+            ),
+            scaffoldBackgroundColor: Colors.transparent,
+            cardTheme: CardThemeData(elevation: 0, margin: EdgeInsets.zero, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)), surfaceTintColor: Colors.transparent),
+            inputDecorationTheme: InputDecorationTheme(
+              filled: true,
+              fillColor: Color(0xFFFDFEFF),
+              border: OutlineInputBorder(borderRadius: BorderRadius.all(Radius.circular(18)), borderSide: BorderSide(color: Color(0xFFD7E3F2))),
+              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.all(Radius.circular(18)), borderSide: BorderSide(color: Color(0xFFD7E3F2))),
+              focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.all(Radius.circular(18)), borderSide: BorderSide(color: Color(0xFF1976D2), width: 1.5)),
+            ),
+            elevatedButtonTheme: ElevatedButtonThemeData(style: ElevatedButton.styleFrom(backgroundColor: Color(0xB31976D2), foregroundColor: Colors.white, elevation: 0, side: BorderSide(color: Color(0x99FFFFFF)), shape: RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(16)))),),
+            bottomSheetTheme: const BottomSheetThemeData(backgroundColor: Colors.transparent, surfaceTintColor: Colors.transparent, elevation: 0, shape: RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(30)))),
+            dialogTheme: const DialogThemeData(backgroundColor: Colors.transparent, surfaceTintColor: Colors.transparent, elevation: 0, shape: RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(28)))),
+            dropdownMenuTheme: const DropdownMenuThemeData(menuStyle: MenuStyle(shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(20))))),),
+            splashFactory: NoSplash.splashFactory,
+            highlightColor: Colors.transparent,
+            hoverColor: Colors.transparent,
+            snackBarTheme: const SnackBarThemeData(behavior: SnackBarBehavior.floating, backgroundColor: Colors.transparent, elevation: 0, contentTextStyle: TextStyle(color: Color(0xFF16324F)), shape: RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(22)))),
+            appBarTheme: const AppBarTheme(backgroundColor: Colors.transparent, surfaceTintColor: Colors.transparent, shadowColor: Colors.transparent, elevation: 0, scrolledUnderElevation: 0, foregroundColor: Color(0xFF16324F), iconTheme: IconThemeData(color: Color(0xFF16324F)), systemOverlayStyle: SystemUiOverlayStyle(statusBarColor: Colors.transparent, statusBarIconBrightness: Brightness.dark, statusBarBrightness: Brightness.light), titleTextStyle: TextStyle(fontFamily: 'Tajawal', color: Color(0xFF16324F), fontSize: 20, fontWeight: FontWeight.w800)),
+          ),
+          darkTheme: ThemeData(
+            colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF5B9BD5), brightness: Brightness.dark),
+            useMaterial3: true,
+            fontFamily: 'Tajawal',
+            brightness: Brightness.dark,
+            switchTheme: SwitchThemeData(
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              padding: EdgeInsets.zero,
+              thumbColor: const WidgetStatePropertyAll(Colors.white),
+              trackColor: WidgetStateProperty.resolveWith((states) => states.contains(WidgetState.selected) ? const Color(0xFF34C759) : const Color(0xFF39393D)),
+              trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
+              trackOutlineWidth: const WidgetStatePropertyAll(0),
+            ),
+            scaffoldBackgroundColor: Colors.transparent,
+            cardTheme: CardThemeData(elevation: 0, margin: EdgeInsets.zero, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)), surfaceTintColor: Colors.transparent),
+            inputDecorationTheme: InputDecorationTheme(
+              filled: true,
+              fillColor: Color(0xFF18263B),
+              border: OutlineInputBorder(borderRadius: BorderRadius.all(Radius.circular(18)), borderSide: BorderSide(color: Color(0xFF334967))),
+              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.all(Radius.circular(18)), borderSide: BorderSide(color: Color(0xFF334967))),
+              focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.all(Radius.circular(18)), borderSide: BorderSide(color: Color(0xFF5B9BD5), width: 1.5)),
+            ),
+            elevatedButtonTheme: ElevatedButtonThemeData(style: ElevatedButton.styleFrom(backgroundColor: Color(0xB35B9BD5), foregroundColor: Colors.white, elevation: 0, side: BorderSide(color: Color(0x99FFFFFF)), shape: RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(16)))),),
+            bottomSheetTheme: const BottomSheetThemeData(backgroundColor: Colors.transparent, surfaceTintColor: Colors.transparent, elevation: 0, shape: RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(30)))),
+            dialogTheme: const DialogThemeData(backgroundColor: Colors.transparent, surfaceTintColor: Colors.transparent, elevation: 0, shape: RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(28)))),
+            dropdownMenuTheme: const DropdownMenuThemeData(menuStyle: MenuStyle(shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(20))))),),
+            splashFactory: NoSplash.splashFactory,
+            highlightColor: Colors.transparent,
+            hoverColor: Colors.transparent,
+            snackBarTheme: const SnackBarThemeData(behavior: SnackBarBehavior.floating, backgroundColor: Colors.transparent, elevation: 0, contentTextStyle: TextStyle(color: Colors.white), shape: RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(22)))),
+            appBarTheme: const AppBarTheme(backgroundColor: Colors.transparent, surfaceTintColor: Colors.transparent, shadowColor: Colors.transparent, elevation: 0, scrolledUnderElevation: 0, foregroundColor: Colors.white, iconTheme: IconThemeData(color: Colors.white), systemOverlayStyle: SystemUiOverlayStyle(statusBarColor: Colors.transparent, statusBarIconBrightness: Brightness.light, statusBarBrightness: Brightness.dark), titleTextStyle: TextStyle(fontFamily: 'Tajawal', color: Colors.white, fontSize: 20, fontWeight: FontWeight.w800)),
+          ),
+          builder: (context, child) {
+            return MediaQuery(
+              data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(fontScale)),
+              child: GlassPage(
+                child: ScrollConfiguration(
+                  behavior: ScrollConfiguration.of(context).copyWith(overscroll: false),
+                  child: Directionality(
+                    textDirection: TextDirection.rtl,
+                    child: child!,
+                  ),
+                ),
+              ),
+            );
+          },
+          home: const HomeScreen(),
+          ),
+        );
+      }
+    );
+  }
+}
+
+class HomeScreen extends StatefulWidget {
+  const HomeScreen({super.key});
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  int _selectedIndex = 0;
+  PrayerTimes? _prayerTimes;
+  Timer? _timer; // مؤقت لتحديث العد التنازلي
+  final GlobalKey<QuranScreenState> _quranKey = GlobalKey();
+
+  final List<Map<String, dynamic>> categories = [
+    {'title': 'أذكار الصباح', 'pngPath': 'assets/icons/azkar_morning.png', 'id': 'morning'},
+    {'title': 'أذكار المساء', 'pngPath': 'assets/icons/azkar_evening.png', 'id': 'evening'},
+    {'title': 'أذكار النوم', 'pngPath': 'assets/icons/azkar_sleep.png', 'id': 'sleep'},
+    {'title': 'أذكار الاستيقاظ', 'pngPath': 'assets/icons/azkar_wakeup.png', 'id': 'wakeup'},
+    {'title': 'بعد الصلاة', 'pngPath': 'assets/icons/azkar_prayer.png', 'id': 'after_prayer'},
+    {'title': 'الرقية الشرعية', 'pngPath': 'assets/icons/azkar_ruqyah.png', 'id': 'ruqyah'},
+    {'title': 'أذكار المسجد', 'pngPath': 'assets/icons/azkar_mosque.png', 'id': 'mosque'},
+    {'title': 'دعاء السفر', 'pngPath': 'assets/icons/azkar_travel.png', 'id': 'travel'},
+    {'title': 'صلاة الاستخارة', 'pngPath': 'assets/icons/azkar_istikhara.png', 'id': 'istikhara'},
+    {'title': 'أدعية قرآنية', 'pngPath': 'assets/icons/azkar_quran_prayers.png', 'id': 'quran_prayers'},
+    {'title': 'دعاء الاستفتاح', 'pngPath': 'assets/icons/azkar_opening_prayer.png', 'id': 'opening_prayer'},
+  ];
+
+
+  @override
+  void initState() {
+    super.initState();
+    _initPermissionsAndScheduling();
+    // تحديث الشاشة كل ثانية لضمان دقة العد التنازلي
+    _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (mounted && _selectedIndex == 3) {
+        setState(() {});
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+
+  // طلب الصلاحيات وجدولة الأذان فوراً
+  Future<void> _initPermissionsAndScheduling() async {
+    final permissions = <Permission>[
+      Permission.location,
+      Permission.notification,
+      Permission.microphone,
+    ];
+    if (Platform.isAndroid) permissions.add(Permission.scheduleExactAlarm);
+    await permissions.request();
+
+    // التحقق من حالة الأذان قبل الجدولة
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool('adhan_enabled') ?? true) {
+      await _scheduleDailyAdhan();
+    }
+
+    if (prefs.getBool('morning_notif_enabled') ?? true) {
+      await _scheduleAzkarNotification(100, "أذكار الصباح", "حان وقت قراءة أذكار الصباح", prefs.getInt('morning_notif_hour') ?? 6, prefs.getInt('morning_notif_minute') ?? 30);
+    }
+    if (prefs.getBool('evening_notif_enabled') ?? true) {
+      await _scheduleAzkarNotification(101, "أذكار المساء", "حان وقت قراءة أذكار المساء", prefs.getInt('evening_notif_hour') ?? 17, prefs.getInt('evening_notif_minute') ?? 0);
+    }
+    if (prefs.getBool('fasting_notif_enabled') ?? true) {
+      await _scheduleWeeklyNotification(
+        102,
+        'تذكير بصيام الاثنين',
+        'بكرة الاثنين بإذن الله هتصوم، واذكر غيرك تؤجر. قال ﷺ: «من صام يومًا في سبيل الله باعد الله وجهه عن النار سبعين خريفًا».',
+        DateTime.sunday,
+        prefs.getInt('fasting_notif_hour') ?? 0,
+        prefs.getInt('fasting_notif_minute') ?? 0,
+      );
+      await _scheduleWeeklyNotification(
+        103,
+        'تذكير بصيام الخميس',
+        'بكرة الخميس بإذن الله هتصوم، واذكر غيرك تؤجر. قال ﷺ: «من صام يومًا في سبيل الله باعد الله وجهه عن النار سبعين خريفًا».',
+        DateTime.wednesday,
+        prefs.getInt('fasting_notif_hour') ?? 0,
+        prefs.getInt('fasting_notif_minute') ?? 0,
+      );
+    }
+    if (prefs.getBool('friday_notif_enabled') ?? true) {
+      await _scheduleWeeklyNotification(
+        104,
+        'تذكير الجمعة',
+        'بكرة الجمعة بإذن الله\nومن سنن يوم الجمعة الإكثار من الصلاة على النبي ﷺ\nأكثر من الصلاة على النبي واذكر غيرك تؤجر.',
+        DateTime.thursday,
+        prefs.getInt('friday_notif_hour') ?? 18,
+        prefs.getInt('friday_notif_minute') ?? 0,
+      );
+    }
+    if (prefs.getBool('white_days_notif_enabled') ?? true) {
+      await _scheduleWhiteDaysNotifications(prefs.getInt('white_days_notif_hour') ?? 18, prefs.getInt('white_days_notif_minute') ?? 0);
+    }
+  }
+
+  // دالة حساب المواقيت والجدولة
+  Future<void> _scheduleDailyAdhan() async {
+    if (!await Geolocator.isLocationServiceEnabled()) return;
+    Position pos;
+    try {
+      pos = await Geolocator.getCurrentPosition(desiredAccuracy: LocationAccuracy.low);
+    } catch (e) {
+      debugPrint("خطأ أثناء جلب الموقع: $e");
+      return;
+    }
+    if (!mounted) return;
+    final coordinates = Coordinates(pos.latitude, pos.longitude);
+    final params = CalculationMethod.egyptian.getParameters();
+    // نحتفظ بجدولة متحركة لسبعة أيام لأن أوقات الصلاة تتغير يومياً.
+    for (var id = 1000; id < 1070; id++) {
+      await flutterLocalNotificationsPlugin.cancel(id);
+    }
+    for (int dayOffset = 0; dayOffset < 7; dayOffset++) {
+      final date = DateTime.now().add(Duration(days: dayOffset));
+      final times = PrayerTimes(coordinates, DateComponents.from(date), params);
+      if (dayOffset == 0) setState(() => _prayerTimes = times);
+      final prayers = <String, DateTime>{
+        'الفجر': times.fajr,
+        'الظهر': times.dhuhr,
+        'العصر': times.asr,
+        'المغرب': times.maghrib,
+        'العشاء': times.isha,
+      };
+      int prayerIndex = 0;
+      for (final entry in prayers.entries) {
+        final scheduled = tz.TZDateTime.from(entry.value, tz.local);
+        if (scheduled.isAfter(tz.TZDateTime.now(tz.local))) {
+          await flutterLocalNotificationsPlugin.zonedSchedule(
+            1000 + dayOffset * 10 + prayerIndex,
+            'حان الآن موعد صلاة ${entry.key}',
+            'الله أكبر، الله أكبر',
+            scheduled,
+            NotificationDetails(
+              android: AndroidNotificationDetails(
+                'adhan_high_importance_channel', 'الأذان',
+                channelDescription: 'تنبيهات مواقيت الصلاة',
+                importance: Importance.max, priority: Priority.high,
+                sound: RawResourceAndroidNotificationSound('adhan'),
+                playSound: true, fullScreenIntent: true,
+                category: AndroidNotificationCategory.alarm,
+                styleInformation: const BigTextStyleInformation('الله أكبر، الله أكبر'),
+              ),
+              iOS: DarwinNotificationDetails(sound: 'adhan.aiff'),
+            ),
+            androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+            uiLocalNotificationDateInterpretation: UILocalNotificationDateInterpretation.absoluteTime,
+          );
+        }
+        prayerIndex++;
+      }
+    }
+  }
+
+  // دالة جدولة تنبيهات الأذكار
+  Future<void> _scheduleAzkarNotification(int id, String title, String body, int hour, int minute) async {
+    final tz.TZDateTime now = tz.TZDateTime.now(tz.local);
+    tz.TZDateTime scheduledDate = tz.TZDateTime(tz.local, now.year, now.month, now.day, hour, minute);
+    
+    if (scheduledDate.isBefore(now)) {
+      scheduledDate = scheduledDate.add(const Duration(days: 1));
+    }
+
+    await flutterLocalNotificationsPlugin.zonedSchedule(
+      id,
+      title,
+      body,
+      scheduledDate,
+      NotificationDetails(
+        android: AndroidNotificationDetails(
+          'azkar_reminders',
+          'تذكير الأذكار',
+          channelDescription: 'تنبيهات أذكار الصباح والمساء',
+          importance: Importance.high,
+          priority: Priority.high,
+          styleInformation: BigTextStyleInformation(body, contentTitle: title, summaryText: title),
+        ),
+      ),
+      androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+      uiLocalNotificationDateInterpretation: UILocalNotificationDateInterpretation.absoluteTime,
+      matchDateTimeComponents: DateTimeComponents.time, // التكرار يومياً في نفس الوقت
+    );
+  }
+
+  // جدولة تذكير أسبوعي في يوم محدد، مع تكراره تلقائيًا كل أسبوع.
+  Future<void> _scheduleWeeklyNotification(
+    int id,
+    String title,
+    String body,
+    int weekday,
+    int hour,
+    int minute,
+  ) async {
+    final now = tz.TZDateTime.now(tz.local);
+    var daysUntil = weekday - now.weekday;
+    if (daysUntil < 0 || (daysUntil == 0 && (now.hour > hour || (now.hour == hour && now.minute >= minute)))) {
+      daysUntil += 7;
+    }
+    final date = now.add(Duration(days: daysUntil));
+    final scheduledDate = tz.TZDateTime(tz.local, date.year, date.month, date.day, hour, minute);
+
+    await flutterLocalNotificationsPlugin.zonedSchedule(
+      id,
+      title,
+      body,
+      scheduledDate,
+      NotificationDetails(
+        android: AndroidNotificationDetails(
+          'religious_reminders',
+          'التذكيرات الدينية',
+          channelDescription: 'تذكيرات الصيام وفضائل يوم الجمعة',
+          importance: Importance.high,
+          priority: Priority.high,
+          styleInformation: BigTextStyleInformation(body, contentTitle: title, summaryText: title),
+        ),
+        iOS: DarwinNotificationDetails(),
+      ),
+      androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+      uiLocalNotificationDateInterpretation: UILocalNotificationDateInterpretation.absoluteTime,
+      matchDateTimeComponents: DateTimeComponents.dayOfWeekAndTime,
+    );
+  }
+
+  // الأيام البيض هي الثالث عشر والرابع عشر والخامس عشر من كل شهر هجري.
+  Future<void> _scheduleWhiteDaysNotifications(int hour, int minute) async {
+    for (var id = 110; id < 125; id++) {
+      await flutterLocalNotificationsPlugin.cancel(id);
+    }
+    final now = DateTime.now();
+    var scheduledCount = 0;
+    for (var offset = 0; offset < 100 && scheduledCount < 9; offset++) {
+      final date = now.add(Duration(days: offset));
+      final hijriDate = HijriCalendar.fromDate(date);
+      if (hijriDate.hDay < 13 || hijriDate.hDay > 15) continue;
+      final scheduled = tz.TZDateTime(tz.local, date.year, date.month, date.day, hour, minute);
+      if (!scheduled.isAfter(tz.TZDateTime.now(tz.local))) continue;
+      final dayName = hijriDate.hDay == 13 ? 'الثالث عشر' : hijriDate.hDay == 14 ? 'الرابع عشر' : 'الخامس عشر';
+      final body = 'اليوم هو $dayName من الأيام البيض، فاغتنم فضل صيامها وذكّر غيرك تؤجر.\nقال ﷺ: «صوم ثلاثة أيام من كل شهر صوم الدهر». ';
+      await flutterLocalNotificationsPlugin.zonedSchedule(
+        110 + scheduledCount,
+        'تذكير بالأيام البيض',
+        body,
+        scheduled,
+        NotificationDetails(
+          android: AndroidNotificationDetails(
+            'religious_reminders',
+            'التذكيرات الدينية',
+            channelDescription: 'تذكيرات الصيام وفضائل الأيام البيض',
+            importance: Importance.high,
+            priority: Priority.high,
+            styleInformation: BigTextStyleInformation(body, contentTitle: 'تذكير بالأيام البيض', summaryText: 'الأيام البيض'),
+          ),
+          iOS: const DarwinNotificationDetails(),
+        ),
+        androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+        uiLocalNotificationDateInterpretation: UILocalNotificationDateInterpretation.absoluteTime,
+      );
+      scheduledCount++;
+    }
+  }
+
+  void _showAppExitConfirmation() {
+    showDialog(
+      context: context,
+      builder: (context) => LiquidGlassAlertDialog(
+        title: const Text('الخروج من التطبيق'),
+        content: const Text('هل تريد الخروج من التطبيق؟'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('إلغاء')),
+          ElevatedButton(onPressed: () => SystemNavigator.pop(), child: const Text('خروج')),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        if (_selectedIndex == 0 && _quranKey.currentState?.closeKeyboardForBack() == true) return;
+        _showAppExitConfirmation();
+      },
+      child: Scaffold(
+      extendBody: true,
+      appBar: AppBar(
+          flexibleSpace: const LiquidAppBarBackground(),
+        title: const Text('عِبَادُ الرَّحْمَنِ', style: TextStyle(fontWeight: FontWeight.w800)),
+        centerTitle: true,
+        actions: [
+            if (_selectedIndex == 0)
+            LiquidIconButton(
+              icon: Icons.grid_view_rounded,
+              onPressed: () => _quranKey.currentState?.showJumpToJuzDialog(),
+              tooltip: 'الانتقال للجزء',
+            ),
+        ],
+      ),
+      body: LiquidGradientBackground(
+        child: IndexedStack(
+          index: _selectedIndex,
+          children: [
+            QuranScreen(key: _quranKey, hideAppBar: true),
+            _buildCategoriesGrid(),
+            _buildQiblaCompass(),
+            _buildPrayerTimes(),
+            _buildMoreSection(),
+          ],
+        ),
+      ),
+      bottomNavigationBar: ValueListenableBuilder<bool>(
+        valueListenable: keyboardOverlayVisibleNotifier,
+        builder: (context, keyboardOpen, _) {
+          if (keyboardOpen) return const SizedBox.shrink();
+          return GlassTabBar.bottom(
+        selectedIndex: _selectedIndex,
+        onTabSelected: (index) {
+          FocusScope.of(context).unfocus();
+          setState(() => _selectedIndex = index);
+        },
+        selectedIconColor: scheme.primary,
+        unselectedIconColor: scheme.onSurfaceVariant,
+        selectedLabelColor: scheme.primary,
+        unselectedLabelColor: scheme.onSurfaceVariant,
+        indicatorColor: scheme.brightness == Brightness.dark
+            ? Colors.white.withOpacity(0.12)
+            : Colors.white.withOpacity(0.22),
+        enableBlend: false,
+        groupBackdrop: false,
+        blendAmount: 0,
+        quality: GlassQuality.standard,
+        backgroundQuality: GlassQuality.standard,
+        glowDuration: Duration.zero,
+        glowBlurRadius: 0,
+        glowSpreadRadius: 0,
+        glowOpacity: 0,
+        indicatorPinchStrength: 0,
+        magnification: 1.0,
+        pressScale: 1.0,
+        tabs: [
+          GlassTab(icon: const Icon(Icons.auto_stories_outlined), activeIcon: const Icon(Icons.auto_stories), label: 'القرآن'),
+          GlassTab(icon: const Icon(Icons.menu_book_outlined), activeIcon: const Icon(Icons.menu_book), label: 'الأذكار'),
+          GlassTab(icon: const Icon(Icons.explore_outlined), activeIcon: const Icon(Icons.explore), label: 'القبلة'),
+          GlassTab(icon: const Icon(Icons.mosque_outlined), activeIcon: const Icon(Icons.mosque), label: 'الصلاة'),
+          GlassTab(icon: const Icon(Icons.more_horiz), activeIcon: const Icon(Icons.more_horiz), label: 'المزيد'),
+        ],
+          );
+        },
+      ),
+      ),
+    );
+  }
+
+  Widget _buildQiblaCompass() {
+    return FutureBuilder<Position>(
+      future: Geolocator.getCurrentPosition(desiredAccuracy: LocationAccuracy.high),
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        if (snapshot.hasError) {
+          return Center(child: Text('خطأ في تحديد الموقع: ${snapshot.error}'));
+        }
+        if (!snapshot.hasData) {
+          return const Center(child: Text('لا توجد بيانات موقع متاحة.'));
+        }
+
+        final currentPosition = snapshot.data!;
+        final qiblaAngle = calculateQiblaAngle(currentPosition.latitude, currentPosition.longitude);
+
+        // استخدام StreamBuilder لمراقبة وضعية الجهاز (ميلانه)
+        return StreamBuilder<AccelerometerEvent>(
+          stream: accelerometerEvents,
+          builder: (context, accelSnapshot) {
+            bool isFlat = false;
+            if (accelSnapshot.hasData) {
+              // عندما يكون الجهاز مسطحاً، تكون قيمة Z قريبة من 9.8 (الجاذبية)
+              // وقيم X و Y قريبة من الصفر. سمحنا بهامش خطأ بسيط (زاوية ميل خفيفة)
+              final accel = accelSnapshot.data!;
+              // تم توسيع النطاق للسماح بميلان خفيف (حوالي 35-40 درجة) لراحة المستخدم
+              isFlat = accel.z > 7.0 && accel.x.abs() < 5.0 && accel.y.abs() < 5.0;
+            }
+
+            if (!isFlat) {
+              // عرض تعليمات للمستخدم إذا لم يكن الجهاز مسطحاً
+              return Center(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const Icon(Icons.phonelink_setup, size: 100, color: Colors.amber),
+                    const SizedBox(height: 20),
+                    const Text(
+                      'يرجى وضع الهاتف بشكل مسطح',
+                      style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                    ),
+                    const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 40, vertical: 10),
+                      child: Text(
+                        'للحصول على أدق اتجاه للقبلة، يجب إمساك الهاتف بشكل مستوٍ تماماً كأنه موضوع على طاولة.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: Colors.grey),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }
+
+            // إذا كان الجهاز مسطحاً، نعرض البوصلة
+            return StreamBuilder<CompassEvent>(
+              stream: FlutterCompass.events,
+              builder: (context, compassSnapshot) {
+                if (compassSnapshot.connectionState == ConnectionState.waiting) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                if (compassSnapshot.hasError) {
+                  return Center(child: Text('خطأ في بيانات البوصلة: ${compassSnapshot.error}'));
+                }
+                if (!compassSnapshot.hasData || compassSnapshot.data!.heading == null) {
+                  return const Center(child: Text('لا توجد بيانات بوصلة متاحة.'));
+                }
+
+                void _showCalibrationDialog() {
+                  showDialog(
+                    context: context,
+                    builder: (context) => LiquidGlassAlertDialog(
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                      title: const Text('تحسين دقة البوصلة', textAlign: TextAlign.center),
+                      content: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.sync_problem, size: 60, color: Colors.amber),
+                          const SizedBox(height: 15),
+                          const Text('للمعايرة، قم بتحريك الهاتف في الهواء على شكل رقم (8) بالإنجليزية عدة مرات بعيداً عن أي أجسام معدنية.', textAlign: TextAlign.center),
+                        ],
+                      ),
+                      actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('فهمت'))],
+                    ),
+                  );
+                }
+
+                final heading = compassSnapshot.data!.heading!;
+                final double dialRotation = -heading * (pi / 180);
+                final double needleRotation = (qiblaAngle - heading) * (pi / 180);
+                
+                // حساب الفرق للتأكد من المحاذاة الصحيحة (بفارق 4 درجات)
+                double diff = (qiblaAngle - heading).abs();
+                if (diff > 180) diff = 360 - diff;
+                final bool isAligned = diff < 4;
+
+                return Center(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        isAligned ? 'أنت الآن باتجاه القبلة' : 'قم بتدوير الهاتف باتجاه السهم',
+                        style: TextStyle(
+                          fontSize: 18, 
+                          fontWeight: FontWeight.bold,
+                          color: isAligned ? Colors.green : Colors.grey,
+                        ),
+                      ),
+                      const SizedBox(height: 30),
+                      Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          Transform.rotate(
+                            angle: dialRotation,
+                            child: Container(
+                              width: 250, height: 250,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                border: Border.all(color: const Color(0xFF5B9BD5).withOpacity(0.3), width: 8),
+                                gradient: RadialGradient(
+                                  colors: [Colors.transparent, const Color(0xFF5B9BD5).withOpacity(0.05)],
+                                ),
+                              ),
+                              child: Stack(
+                                children: [
+                                  const Align(alignment: Alignment.topCenter, child: Padding(padding: EdgeInsets.all(8.0), child: Text('N', style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold, fontSize: 24)))),
+                                  const Align(alignment: Alignment.bottomCenter, child: Padding(padding: EdgeInsets.all(8.0), child: Text('S', style: TextStyle(color: Colors.grey, fontWeight: FontWeight.bold, fontSize: 20)))),
+                                  const Align(alignment: Alignment.centerLeft, child: Padding(padding: EdgeInsets.all(8.0), child: Text('W', style: TextStyle(color: Colors.grey, fontWeight: FontWeight.bold, fontSize: 20)))),
+                                  const Align(alignment: Alignment.centerRight, child: Padding(padding: EdgeInsets.all(8.0), child: Text('E', style: TextStyle(color: Colors.grey, fontWeight: FontWeight.bold, fontSize: 20)))),
+                                ],
+                              ),
+                            ),
+                          ),
+                          // تأثير التوهج عند المحاذاة
+                          if (isAligned)
+                            Container(
+                              width: 140, height: 140,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: Colors.green.withOpacity(0.4),
+                                    blurRadius: 30,
+                                    spreadRadius: 10,
+                                  )
+                                ],
+                              ),
+                            ),
+                          Transform.rotate(
+                            angle: needleRotation,
+                            child: AnimatedScale(
+                              scale: isAligned ? 1.2 : 1.0,
+                              duration: const Duration(milliseconds: 300),
+                              child: Icon(
+                                isAligned ? Icons.mosque : Icons.navigation, 
+                                size: 100, 
+                                color: isAligned ? Colors.green : const Color(0xFF5B9BD5),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 20),
+                      Text(
+                        'درجة القبلة: ${qiblaAngle.round()}°',
+                        style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                      ),
+                      Text(
+                        'اتجاه الجهاز: ${heading.round()}°',
+                        style: const TextStyle(fontSize: 16, color: Colors.grey),
+                      ),
+                      const SizedBox(height: 10),
+                      TextButton.icon(
+                        onPressed: _showCalibrationDialog,
+                        icon: const Icon(Icons.info_outline, size: 18),
+                        label: const Text('القراءة غير دقيقة؟'),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            );
+          }
+        );
+      },
+    );
+  }
+
+  Widget _buildCategoriesGrid() {
+    // إذا كان عدد الفئات فردياً، سنجعل أول عنصر (أذكار الصباح) يتمدد
+    final bool isOdd = categories.length % 2 != 0;
+
+    return CustomScrollView(
+      slivers: [
+        if (isOdd)
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 18, 16, 0),
+              child: _buildCategoryItem(context, 0, isFullWidth: true),
+            ),
+          ),
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 120),
+          sliver: SliverGrid(
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 2,
+              crossAxisSpacing: (MediaQuery.sizeOf(context).width * 0.035).clamp(10.0, 18.0),
+              mainAxisSpacing: (MediaQuery.sizeOf(context).width * 0.035).clamp(10.0, 18.0),
+              childAspectRatio: 1.05,
+            ),
+            delegate: SliverChildBuilderDelegate(
+              (context, index) {
+                // إذا كان العدد فردياً، نبدأ الشبكة من العنصر الثاني (index 1)
+                final actualIndex = isOdd ? index + 1 : index;
+                return _buildCategoryItem(context, actualIndex);
+              },
+              childCount: isOdd ? categories.length - 1 : categories.length,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  // دالة مساعدة لبناء كارت الفئة لتجنب تكرار الكود
+  Widget _buildCategoryItem(BuildContext context, int index, {bool isFullWidth = false}) {
+    final width = MediaQuery.sizeOf(context).width;
+    final iconSize = (width * (isFullWidth ? 0.16 : 0.14)).clamp(46.0, 70.0);
+    return LiquidGlass(
+      margin: EdgeInsets.zero,
+      padding: const EdgeInsets.all(12),
+      borderRadius: BorderRadius.circular(26),
+      onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => AzkarDetailsScreen(categoryId: categories[index]['id']!, title: categories[index]['title']!))),
+      child: SizedBox(
+        width: double.infinity,
+        child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          if (categories[index].containsKey('pngPath'))
+            Image.asset(categories[index]['pngPath'], width: iconSize, height: iconSize, fit: BoxFit.contain)
+          else if (categories[index].containsKey('svgPath'))
+            SvgPicture.asset(categories[index]['svgPath'], width: iconSize, height: iconSize, colorFilter: ColorFilter.mode(Theme.of(context).colorScheme.primary, BlendMode.srcIn))
+          else if (categories[index].containsKey('customIcon'))
+            IslamicIcons.get(categories[index]['customIcon'], size: iconSize, color: Theme.of(context).colorScheme.primary)
+          else
+            Icon(categories[index]['icon'], size: iconSize, color: Theme.of(context).colorScheme.primary),
+          SizedBox(height: (width * 0.025).clamp(7.0, 12.0)),
+          Text(categories[index]['title']!, textAlign: TextAlign.center, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontWeight: FontWeight.w700, fontSize: isFullWidth ? 18 : (width * 0.042).clamp(14.0, 17.0))),
+        ],
+        ),
+      ),
+    );
+  }
+  Widget _buildMoreSection() {
+    final items = [
+      {'title': 'الإعدادات', 'icon': Icons.settings_outlined, 'screen': const SettingsScreen()},
+      {'title': 'السنن الرواتب', 'icon': Icons.mosque_outlined, 'screen': const RawatibScreen()},
+      {'title': 'السبحة الإلكترونية', 'svgPath': 'assets/images/sb7a.svg', 'screen': const TasbihScreen()},
+      {'title': 'حفظ القرآن', 'icon': Icons.menu_book_rounded, 'screen': const HifzScreen()},
+      {'title': 'عن القرآن', 'svgPath': 'assets/images/about-quran.svg', 'screen': const AboutQuranScreen()},
+    ];
+    return ListView.separated(
+      padding: const EdgeInsets.fromLTRB(16, 18, 16, 120),
+      itemCount: items.length,
+      separatorBuilder: (_, __) => const SizedBox(height: 12),
+      itemBuilder: (context, index) {
+        final item = items[index];
+        final iconColor = Theme.of(context).colorScheme.primary;
+        return LiquidGlass(
+          padding: EdgeInsets.zero,
+          borderRadius: BorderRadius.circular(24),
+          onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => item['screen'] as Widget)),
+          child: ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+            leading: item.containsKey('svgPath') ? SvgPicture.asset(item['svgPath'] as String, width: 34, height: 34, colorFilter: ColorFilter.mode(iconColor, BlendMode.srcIn)) : Icon(item['icon'] as IconData, color: iconColor, size: 30),
+            title: Text(item['title'] as String, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 17)),
+            trailing: Icon(Icons.chevron_left_rounded, color: iconColor, size: 28),
+          ),
+        );
+      },
+    );
+  }
+  Widget _buildPrayerTimes() {
+    if (_prayerTimes == null) return const Center(child: CircularProgressIndicator());
+    final now = DateTime.now();
+    final nextPrayer = _prayerTimes!.nextPrayer();
+    final displayNext = nextPrayer == Prayer.sunrise ? Prayer.dhuhr : nextPrayer;
+    final times = <String, DateTime>{"الفجر": _prayerTimes!.fajr, "الشروق": _prayerTimes!.sunrise, "الظهر": _prayerTimes!.dhuhr, "العصر": _prayerTimes!.asr, "المغرب": _prayerTimes!.maghrib, "العشاء": _prayerTimes!.isha};
+    final primary = Theme.of(context).colorScheme.primary;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final mainText = isDark ? Colors.white : Theme.of(context).colorScheme.onSurface;
+    final secondaryText = isDark ? Colors.white70 : Theme.of(context).colorScheme.onSurfaceVariant;
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 18, 16, 120),
+      children: [
+        if (displayNext != Prayer.none)
+          LiquidGlass(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
+            margin: const EdgeInsets.only(bottom: 18),
+            borderRadius: BorderRadius.circular(30),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+              SizedBox(
+                width: double.infinity,
+                child: Text("باقي على أذان ${_getPrayerArabicName(displayNext)}", textAlign: TextAlign.center, style: TextStyle(color: secondaryText, fontSize: 17, fontWeight: FontWeight.w600)),
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: Center(child: FittedBox(child: Text(_getCountdownText(_prayerTimes!.timeForPrayer(displayNext)!), textAlign: TextAlign.center, style: TextStyle(color: mainText, fontSize: 38, fontWeight: FontWeight.w800, fontFamily: 'monospace')))),
+              ),
+              const SizedBox(height: 10),
+              SizedBox(width: double.infinity, child: Text(ArabicUtils.toEnglishDigits(DateFormat.yMMMMEEEEd('ar').format(now)), textAlign: TextAlign.center, style: TextStyle(color: mainText, fontSize: 15))),
+              SizedBox(width: double.infinity, child: Text("${HijriCalendar.now().hDay} ${HijriCalendar.now().longMonthName} ${HijriCalendar.now().hYear} هـ", textAlign: TextAlign.center, style: TextStyle(color: secondaryText, fontSize: 14))),
+            ],
+            ),
+          ),
+        ...times.entries.map((entry) {
+          final isNext = _isNext(entry.key, nextPrayer);
+          return LiquidGlass(
+            padding: EdgeInsets.zero,
+            margin: const EdgeInsets.only(bottom: 12),
+            borderRadius: BorderRadius.circular(23),
+            child: ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 5),
+              leading: Icon(isNext ? Icons.notifications_active_rounded : Icons.access_time_rounded, color: isNext ? mainText : primary),
+              title: Text(entry.key, style: TextStyle(fontWeight: isNext ? FontWeight.w800 : FontWeight.w500, fontSize: 17, color: isNext ? mainText : Theme.of(context).colorScheme.onSurface)),
+              trailing: Text("${DateFormat('h:mm', 'en').format(entry.value)} ${entry.value.hour < 12 ? 'ص' : 'م'}", style: TextStyle(fontSize: 17, color: isNext ? mainText : primary, fontWeight: FontWeight.w800)),
+            ),
+          );
+        }),
+      ],
+    );
+  }
+  // دالة لتحويل اسم الصلاة من النوع (Enum) إلى اسم عربي
+  String _getPrayerArabicName(Prayer prayer) {
+    switch (prayer) {
+      case Prayer.fajr: return "الفجر";
+      case Prayer.sunrise: return "الشروق";
+      case Prayer.dhuhr: return "الظهر";
+      case Prayer.asr: return "العصر";
+      case Prayer.maghrib: return "المغرب";
+      case Prayer.isha: return "العشاء";
+      default: return "الصلاة";
+    }
+  }
+
+  // دالة لحساب نص العد التنازلي
+  String _getCountdownText(DateTime target) {
+    final diff = target.difference(DateTime.now());
+    if (diff.isNegative) return "00:00:00";
+    String twoDigits(int n) => n.toString().padLeft(2, "0");
+    return "${twoDigits(diff.inHours)}:${twoDigits(diff.inMinutes.remainder(60))}:${twoDigits(diff.inSeconds.remainder(60))}";
+  }
+
+  // دالة مساعدة لمعرفة الصلاة القادمة بالاسم
+  bool _isNext(String name, Prayer next) {
+    // نتخطى الشروق في التمييز البصري وننتقل للظهر مباشرة
+    final actualNext = next == Prayer.sunrise ? Prayer.dhuhr : next;
+
+    if (actualNext == Prayer.fajr && name == "الفجر") return true;
+    if (actualNext == Prayer.dhuhr && name == "الظهر") return true;
+    if (actualNext == Prayer.asr && name == "العصر") return true;
+    if (actualNext == Prayer.maghrib && name == "المغرب") return true;
+    if (actualNext == Prayer.isha && name == "العشاء") return true;
+    return false;
+  }
+
+  // دالة حساب زاوية القبلة (منقولة من نسخة الويب)
+  double calculateQiblaAngle(double lat, double lng) {
+    const makkahLat = 21.4225;
+    const makkahLng = 39.8262;
+    const phiK = makkahLat * (pi / 180);
+    const lambdaK = makkahLng * (pi / 180);
+    final phi = lat * (pi / 180);
+    final lambda = lng * (pi / 180);
+
+    final y = sin(lambdaK - lambda);
+    final x = cos(phi) * tan(phiK) - sin(phi) * cos(lambdaK - lambda);
+    var qibla = atan2(y, x) * (180 / pi);
+    return (qibla + 360) % 360;
+  }
+}
+
+
+// كلاس جديد يحتوي على رسومات يدوية مخصصة للأيقونات الإسلامية
+class IslamicIcons {
+  static Widget get(String name, {double size = 45, Color color = const Color(0xFF5B9BD5)}) {
+    return SizedBox(
+      width: size,
+      height: size,
+      child: CustomPaint(
+        painter: _IslamicPainter(name, color),
+      ),
+    );
+  }
+}
+
+class _IslamicPainter extends CustomPainter {
+  final String name;
+  final Color color;
+  _IslamicPainter(this.name, this.color);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.5
+      ..strokeCap = StrokeCap.round;
+
+    final center = Offset(size.width / 2, size.height / 2);
+
+    if (name == 'prayer_mat') {
+      // رسم السجادة
+      canvas.drawRRect(RRect.fromLTRBR(2, 5, size.width - 2, size.height - 5, const Radius.circular(5)), paint);
+      // رسم المحراب الداخلي
+      final path = Path()
+        ..moveTo(size.width * 0.3, size.height * 0.7)
+        ..lineTo(size.width * 0.3, size.height * 0.4)
+        ..quadraticBezierTo(size.width * 0.5, size.height * 0.15, size.width * 0.7, size.height * 0.4)
+        ..lineTo(size.width * 0.7, size.height * 0.7);
+      canvas.drawPath(path, paint);
+      // خطوط الزينة
+      canvas.drawLine(Offset(size.width * 0.2, size.height * 0.8), Offset(size.width * 0.8, size.height * 0.8), paint);
+    } 
+    else if (name == 'tasbih') {
+      // رسم حلقة السبحة (12 خرزة بشكل بيضاوي)
+      paint.style = PaintingStyle.fill;
+      final double rx = size.width * 0.35;
+      final double ry = size.height * 0.3;
+      for (int i = 0; i < 12; i++) {
+        double angle = i * pi / 6;
+        canvas.drawCircle(
+          Offset(center.dx + cos(angle) * rx, center.dy + sin(angle) * ry - 5),
+          size.width * 0.06,
+          paint
+        );
+      }
+      // رسم "الإمام" (الخرزة الكبيرة في الأسفل)
+      canvas.drawRect(Rect.fromCenter(center: Offset(center.dx, center.dy + ry - 5), width: 6, height: 10), paint);
+      // رسم الشرابة (Tassel)
+      paint.style = PaintingStyle.stroke;
+      paint.strokeWidth = 1.5;
+      final tasselPath = Path()
+        ..moveTo(center.dx, center.dy + ry + 5)
+        ..lineTo(center.dx - 5, center.dy + ry + 15)
+        ..moveTo(center.dx, center.dy + ry + 5)
+        ..lineTo(center.dx, center.dy + ry + 18)
+        ..moveTo(center.dx, center.dy + ry + 5)
+        ..lineTo(center.dx + 5, center.dy + ry + 15);
+      canvas.drawPath(tasselPath, paint);
+    }
+    else if (name == 'sleep') {
+      // رسم هلال حقيقي باستخدام تداخل المسارات (أكثر احترافية)
+      paint.style = PaintingStyle.fill;
+      final Path moonPath = Path.combine(
+        PathOperation.difference,
+        Path()..addOval(Rect.fromCircle(center: Offset(size.width * 0.4, size.height * 0.5), radius: size.width * 0.35)),
+        Path()..addOval(Rect.fromCircle(center: Offset(size.width * 0.55, size.height * 0.4), radius: size.width * 0.35)),
+      );
+      canvas.drawPath(moonPath, paint);
+
+      // رسم 3 حروف z متدرجة الحجم وموزعة بشكل جمالي
+      for (int i = 0; i < 3; i++) {
+        final tp = TextPainter(
+          text: TextSpan(
+            text: 'z', 
+            style: TextStyle(color: color, fontSize: size.width * (0.25 - i * 0.05), fontWeight: FontWeight.bold)
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout();
+        tp.paint(canvas, Offset(size.width * (0.55 + i * 0.12), size.height * (0.1 + i * 0.12)));
+      }
+    }
+    else if (name == 'opening') {
+      // رسم سيليوت احترافي وفخم بوضعية جانبية واضحة التفاصيل
+      paint.style = PaintingStyle.fill;
+
+      // 1. الرأس: منفصل قليلاً عن الجسم ليعطي وضوحاً
+      canvas.drawCircle(Offset(center.dx + size.width * 0.05, size.height * 0.18), size.width * 0.09, paint);
+
+      // 2. الجسم (الجذع والثوب): منحنى ظهر انسيابي يميل للوقار
+      final Path bodyPath = Path()
+        ..moveTo(center.dx - size.width * 0.02, size.height * 0.3) // بداية الرقبة من الخلف
+        ..quadraticBezierTo(center.dx - size.width * 0.25, size.height * 0.55, center.dx - size.width * 0.12, size.height * 0.95) // انحناء الظهر
+        ..lineTo(center.dx + size.width * 0.22, size.height * 0.95) // القاعدة
+        ..quadraticBezierTo(center.dx + size.width * 0.18, size.height * 0.6, center.dx + size.width * 0.12, size.height * 0.35) // الصدر
+        ..close();
+      canvas.drawPath(bodyPath, paint);
+
+      // 3. الذراع المرفوعة: منفصلة بوضوح مع "دوران" عند كف اليد كما طلبت
+      final Path armPath = Path()
+        ..moveTo(center.dx + size.width * 0.1, size.height * 0.38) // الكتف
+        ..quadraticBezierTo(center.dx + size.width * 0.42, size.height * 0.42, center.dx + size.width * 0.38, size.height * 0.18) // من الكوع إلى اليد
+        // رسم نهاية اليد بشكل دائري (الدوران المطلوب)
+        ..quadraticBezierTo(center.dx + size.width * 0.35, size.height * 0.1, center.dx + size.width * 0.25, size.height * 0.16) 
+        ..quadraticBezierTo(center.dx + size.width * 0.3, size.height * 0.35, center.dx + size.width * 0.05, size.height * 0.45) // العودة للإبط
+        ..close();
+      canvas.drawPath(armPath, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+// --- شاشات Placeholders للأقسام الجديدة ---
+
+class SettingsScreen extends StatefulWidget {
+  const SettingsScreen({super.key});
+
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  bool _adhanEnabled = true;
+  bool _morningNotifEnabled = true;
+  bool _eveningNotifEnabled = true;
+  bool _fastingNotifEnabled = true;
+  bool _fridayNotifEnabled = true;
+  bool _whiteDaysNotifEnabled = true;
+  int _morningHour = 6;
+  int _morningMinute = 30;
+  int _eveningHour = 17;
+  int _eveningMinute = 0;
+  int _fastingHour = 0;
+  int _fastingMinute = 0;
+  int _fridayHour = 18;
+  int _fridayMinute = 0;
+  int _whiteDaysHour = 18;
+  int _whiteDaysMinute = 0;
+  Timer? _notificationRefreshTimer;
+  double _quranFontScale = 1.0;
+  double _glassOpacity = 0.44;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSettings();
+    _notificationRefreshTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _notificationRefreshTimer?.cancel();
+    super.dispose();
+  }
+
+  // تحميل حالة الإعداد عند فتح الشاشة
+  _loadSettings() async {
+    final prefs = await SharedPreferences.getInstance();
+    setState(() {
+      _adhanEnabled = prefs.getBool('adhan_enabled') ?? true;
+      _morningNotifEnabled = prefs.getBool('morning_notif_enabled') ?? true;
+      _eveningNotifEnabled = prefs.getBool('evening_notif_enabled') ?? true;
+      _fastingNotifEnabled = prefs.getBool('fasting_notif_enabled') ?? true;
+      _fridayNotifEnabled = prefs.getBool('friday_notif_enabled') ?? true;
+      _whiteDaysNotifEnabled = prefs.getBool('white_days_notif_enabled') ?? true;
+      _morningHour = prefs.getInt('morning_notif_hour') ?? 6;
+      _morningMinute = prefs.getInt('morning_notif_minute') ?? 30;
+      _eveningHour = prefs.getInt('evening_notif_hour') ?? 17;
+      _eveningMinute = prefs.getInt('evening_notif_minute') ?? 0;
+      _fastingHour = prefs.getInt('fasting_notif_hour') ?? 0;
+      _fastingMinute = prefs.getInt('fasting_notif_minute') ?? 0;
+      _fridayHour = prefs.getInt('friday_notif_hour') ?? 18;
+      _fridayMinute = prefs.getInt('friday_notif_minute') ?? 0;
+      _whiteDaysHour = prefs.getInt('white_days_notif_hour') ?? 18;
+      _whiteDaysMinute = prefs.getInt('white_days_notif_minute') ?? 0;
+      _quranFontScale = prefs.getDouble('app_font_scale') ?? prefs.getDouble('quran_font_scale') ?? 1.0;
+      appFontScaleNotifier.value = _quranFontScale;
+      _glassOpacity = prefs.getDouble('glass_opacity') ?? 0.44;
+      glassOpacityNotifier.value = _glassOpacity;
+    });
+  }
+
+  Future<void> _setQuranFontScale(double value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble('app_font_scale', value);
+    await prefs.setDouble('quran_font_scale', value);
+    appFontScaleNotifier.value = value;
+    if (mounted) setState(() => _quranFontScale = value);
+  }
+
+  Future<void> _setGlassOpacity(double value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble('glass_opacity', value);
+    glassOpacityNotifier.value = value;
+    if (mounted) setState(() => _glassOpacity = value);
+  }
+
+  String _formatReminderTime(int hour, int minute) {
+    final period = hour < 12 ? 'ص' : 'م';
+    final displayHour = hour % 12 == 0 ? 12 : hour % 12;
+    return '$displayHour:${minute.toString().padLeft(2, '0')} $period';
+  }
+
+  Future<void> _pickReminderTime({
+    required String label,
+    required String key,
+    required int hour,
+    required int minute,
+    required bool enabled,
+    required Future<void> Function(int, int) reschedule,
+    required void Function(int, int) updateState,
+  }) async {
+    final scheme = Theme.of(context).colorScheme;
+    final picked = await showDialog<TimeOfDay>(
+      context: context,
+      builder: (dialogContext) {
+        var selectedHour = hour % 12 == 0 ? 12 : hour % 12;
+        var selectedMinute = minute;
+        var isPm = hour >= 12;
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            final textColor = scheme.onSurface;
+            final selectedColor = scheme.primary;
+            Widget choiceBox({required Widget child, required double width}) {
+              return Container(
+                width: width,
+                height: 58,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: scheme.primary.withOpacity(0.055),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: child,
+              );
+            }
+
+            return Dialog(
+              backgroundColor: Colors.transparent,
+              elevation: 0,
+              insetPadding: const EdgeInsets.symmetric(horizontal: 42, vertical: 24),
+              child: LiquidGlass(
+                margin: EdgeInsets.zero,
+                padding: const EdgeInsets.fromLTRB(18, 18, 18, 10),
+                borderRadius: BorderRadius.circular(26),
+                tint: scheme.primary,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('اختيار وقت $label', style: TextStyle(color: textColor, fontSize: 18, fontWeight: FontWeight.w800)),
+                    const SizedBox(height: 18),
+                    Directionality(
+                      // ترتيب صريح: الساعة يسارًا، والدقائق يمينًا.
+                      textDirection: TextDirection.ltr,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          choiceBox(
+                            width: 68,
+                            child: DropdownButtonHideUnderline(
+                              child: DropdownButton<int>(
+                              value: selectedHour,
+                              isDense: true,
+                              isExpanded: true,
+                              alignment: Alignment.center,
+                                dropdownColor: scheme.brightness == Brightness.dark ? const Color(0xF21B2636) : const Color(0xF2FFFFFF),
+                                borderRadius: BorderRadius.circular(18),
+                                icon: Icon(Icons.keyboard_arrow_down_rounded, color: selectedColor, size: 18),
+                                style: TextStyle(color: textColor, fontSize: 23, fontWeight: FontWeight.w700),
+                                items: [for (var h = 1; h <= 12; h++) DropdownMenuItem(value: h, child: Center(child: Text('$h')))],
+                                onChanged: (value) { if (value != null) setDialogState(() => selectedHour = value); },
+                              ),
+                            ),
+                          ),
+                          Padding(padding: const EdgeInsets.symmetric(horizontal: 5), child: Text(':', style: TextStyle(color: selectedColor, fontSize: 26, fontWeight: FontWeight.w800))),
+                          choiceBox(
+                            width: 78,
+                            child: DropdownButtonHideUnderline(
+                              child: DropdownButton<int>(
+                              value: selectedMinute,
+                              isDense: true,
+                              isExpanded: true,
+                              alignment: Alignment.center,
+                                dropdownColor: scheme.brightness == Brightness.dark ? const Color(0xF21B2636) : const Color(0xF2FFFFFF),
+                                borderRadius: BorderRadius.circular(18),
+                                icon: Icon(Icons.keyboard_arrow_down_rounded, color: selectedColor, size: 18),
+                                style: TextStyle(color: textColor, fontSize: 23, fontWeight: FontWeight.w700),
+                                items: [for (var m = 0; m < 60; m++) DropdownMenuItem(value: m, child: Center(child: Text(m.toString().padLeft(2, '0'))))],
+                                onChanged: (value) { if (value != null) setDialogState(() => selectedMinute = value); },
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    choiceBox(
+                      width: 118,
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          GestureDetector(
+                            onTap: () => setDialogState(() => isPm = false),
+                            child: Text('ص', style: TextStyle(color: !isPm ? selectedColor : textColor.withOpacity(0.45), fontSize: 19, fontWeight: FontWeight.w800)),
+                          ),
+                          const SizedBox(width: 18),
+                          GestureDetector(
+                            onTap: () => setDialogState(() => isPm = true),
+                            child: Text('م', style: TextStyle(color: isPm ? selectedColor : textColor.withOpacity(0.45), fontSize: 19, fontWeight: FontWeight.w800)),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        TextButton(onPressed: () => Navigator.pop(dialogContext), child: Text('إلغاء', style: TextStyle(color: textColor))),
+                        const SizedBox(width: 4),
+                        FilledButton(
+                          style: FilledButton.styleFrom(backgroundColor: selectedColor, foregroundColor: scheme.onPrimary),
+                          onPressed: () => Navigator.pop(dialogContext, TimeOfDay(hour: (selectedHour % 12) + (isPm ? 12 : 0), minute: selectedMinute)),
+                          child: const Text('حفظ'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+    if (picked == null) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt('${key}_hour', picked.hour);
+    await prefs.setInt('${key}_minute', picked.minute);
+    if (mounted) setState(() => updateState(picked.hour, picked.minute));
+    if (enabled) await reschedule(picked.hour, picked.minute);
+  }
+
+  Future<void> _rescheduleDaily(int id, String title, String body, int hour, int minute) async {
+    await flutterLocalNotificationsPlugin.cancel(id);
+    final home = context.findAncestorStateOfType<_HomeScreenState>();
+    if (home != null) await home._scheduleAzkarNotification(id, title, body, hour, minute);
+  }
+
+  Future<void> _rescheduleFasting(int hour, int minute) async {
+    await flutterLocalNotificationsPlugin.cancel(102);
+    await flutterLocalNotificationsPlugin.cancel(103);
+    final home = context.findAncestorStateOfType<_HomeScreenState>();
+    if (home != null) {
+      await home._scheduleWeeklyNotification(102, 'تذكير بصيام الاثنين', 'بكرة الاثنين بإذن الله هتصوم، واذكر غيرك تؤجر. قال ﷺ: «من صام يومًا في سبيل الله باعد الله وجهه عن النار سبعين خريفًا».', DateTime.sunday, hour, minute);
+      await home._scheduleWeeklyNotification(103, 'تذكير بصيام الخميس', 'بكرة الخميس بإذن الله هتصوم، واذكر غيرك تؤجر. قال ﷺ: «من صام يومًا في سبيل الله باعد الله وجهه عن النار سبعين خريفًا».', DateTime.wednesday, hour, minute);
+    }
+  }
+
+  Future<void> _rescheduleFriday(int hour, int minute) async {
+    await flutterLocalNotificationsPlugin.cancel(104);
+    final home = context.findAncestorStateOfType<_HomeScreenState>();
+    if (home != null) await home._scheduleWeeklyNotification(104, 'تذكير الجمعة', 'بكرة الجمعة بإذن الله\nومن سنن يوم الجمعة الإكثار من الصلاة على النبي ﷺ\nأكثر من الصلاة على النبي واذكر غيرك تؤجر.', DateTime.thursday, hour, minute);
+  }
+
+  // تغيير الحالة وحفظها
+  _toggleAdhan(bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    setState(() {
+      _adhanEnabled = value;
+    });
+    await prefs.setBool('adhan_enabled', value);
+
+    if (!value) {
+      // إذا تم إغلاق الأذان، نقوم بإلغاء جميع التنبيهات المجدولة فوراً
+      for (var id = 1000; id < 1070; id++) { await flutterLocalNotificationsPlugin.cancel(id); }
+    } else {
+      final home = context.findAncestorStateOfType<_HomeScreenState>();
+      if (home != null) await home._scheduleDailyAdhan();
+    }
+  }
+
+  _toggleMorningNotif(bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    setState(() => _morningNotifEnabled = value);
+    await prefs.setBool('morning_notif_enabled', value);
+    if (!value) {
+      await flutterLocalNotificationsPlugin.cancel(100);
+    } else {
+      final home = context.findAncestorStateOfType<_HomeScreenState>();
+      if (home != null) await home._scheduleAzkarNotification(100, 'أذكار الصباح', 'حان وقت قراءة أذكار الصباح', _morningHour, _morningMinute);
+    }
+  }
+
+  _toggleEveningNotif(bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    setState(() => _eveningNotifEnabled = value);
+    await prefs.setBool('evening_notif_enabled', value);
+    if (!value) {
+      await flutterLocalNotificationsPlugin.cancel(101);
+    } else {
+      final home = context.findAncestorStateOfType<_HomeScreenState>();
+      if (home != null) await home._scheduleAzkarNotification(101, 'أذكار المساء', 'حان وقت قراءة أذكار المساء', _eveningHour, _eveningMinute);
+    }
+  }
+
+  Future<void> _toggleFastingNotif(bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    setState(() => _fastingNotifEnabled = value);
+    await prefs.setBool('fasting_notif_enabled', value);
+    if (!value) {
+      await flutterLocalNotificationsPlugin.cancel(102);
+      await flutterLocalNotificationsPlugin.cancel(103);
+    } else {
+      final home = context.findAncestorStateOfType<_HomeScreenState>();
+      if (home != null) {
+        await home._scheduleWeeklyNotification(102, 'تذكير بصيام الاثنين', 'بكرة الاثنين بإذن الله هتصوم، واذكر غيرك تؤجر. قال ﷺ: «من صام يومًا في سبيل الله باعد الله وجهه عن النار سبعين خريفًا».', DateTime.sunday, _fastingHour, _fastingMinute);
+        await home._scheduleWeeklyNotification(103, 'تذكير بصيام الخميس', 'بكرة الخميس بإذن الله هتصوم، واذكر غيرك تؤجر. قال ﷺ: «من صام يومًا في سبيل الله باعد الله وجهه عن النار سبعين خريفًا».', DateTime.wednesday, _fastingHour, _fastingMinute);
+      }
+    }
+  }
+
+  Future<void> _toggleFridayNotif(bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    setState(() => _fridayNotifEnabled = value);
+    await prefs.setBool('friday_notif_enabled', value);
+    if (!value) {
+      await flutterLocalNotificationsPlugin.cancel(104);
+    } else {
+      final home = context.findAncestorStateOfType<_HomeScreenState>();
+      if (home != null) {
+        await home._scheduleWeeklyNotification(104, 'تذكير الجمعة', 'بكرة الجمعة بإذن الله\nومن سنن يوم الجمعة الإكثار من الصلاة على النبي ﷺ\nأكثر من الصلاة على النبي واذكر غيرك تؤجر.', DateTime.thursday, _fridayHour, _fridayMinute);
+      }
+    }
+  }
+
+  Future<void> _toggleWhiteDaysNotif(bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    setState(() => _whiteDaysNotifEnabled = value);
+    await prefs.setBool('white_days_notif_enabled', value);
+    if (!value) {
+      for (var id = 110; id < 125; id++) {
+        await flutterLocalNotificationsPlugin.cancel(id);
+      }
+    } else {
+      final home = context.findAncestorStateOfType<_HomeScreenState>();
+      if (home != null) await home._scheduleWhiteDaysNotifications(_whiteDaysHour, _whiteDaysMinute);
+    }
+  }
+
+  Future<void> _shareReminder(String title, String body) async {
+    await Share.share('$title\n\n$body');
+  }
+
+  bool _fastingShareAvailable() {
+    final now = DateTime.now();
+    final afterReminder = now.hour > _fastingHour || (now.hour == _fastingHour && now.minute >= _fastingMinute);
+    return (now.weekday == DateTime.sunday && afterReminder) ||
+        now.weekday == DateTime.monday ||
+        (now.weekday == DateTime.wednesday && afterReminder) ||
+        now.weekday == DateTime.thursday;
+  }
+
+  String _fastingShareMessage() {
+    final target = DateTime.now().weekday == DateTime.sunday || DateTime.now().weekday == DateTime.monday ? 'الاثنين' : 'الخميس';
+    return 'بكرة $target بإذن الله هتصوم، واذكر غيرك تؤجر.\n\nقال رسول الله ﷺ: «من صام يومًا في سبيل الله باعد الله وجهه عن النار سبعين خريفًا».\n\nشارك التذكير لعلّك تكون سببًا في أجر غيرك.';
+  }
+
+  bool _fridayShareAvailable() {
+    final weekday = DateTime.now().weekday;
+    return weekday == DateTime.thursday || weekday == DateTime.friday;
+  }
+
+  String _fridayShareMessage() {
+    final prefix = DateTime.now().weekday == DateTime.thursday ? 'بكرة الجمعة بإذن الله' : 'النهارده الجمعة بإذن الله';
+    return '$prefix\nومن سنن يوم الجمعة الإكثار من الصلاة على النبي ﷺ\nأكثر من الصلاة على النبي واذكر غيرك تؤجر.';
+  }
+
+  // تغيير الثيم
+  _toggleTheme(bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    themeNotifier.value = value ? ThemeMode.dark : ThemeMode.light;
+    await prefs.setString('theme_mode', value ? 'dark' : 'light');
+    await AppIconService.sync();
+    setState(() {});
+  }
+
+  _useSystemTheme() async {
+    final prefs = await SharedPreferences.getInstance();
+    themeNotifier.value = ThemeMode.system;
+    await prefs.setString('theme_mode', 'system');
+    await AppIconService.sync();
+    setState(() {});
+  }
+
+  _toggleCustomKeyboard(bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    customKeyboardNotifier.value = value;
+    await prefs.setBool('use_custom_keyboard', value);
+    setState(() {});
+  }
+
+  // تغيير لون السبحة
+  _changeBeadColor(Color color) async {
+    final prefs = await SharedPreferences.getInstance();
+    beadColorNotifier.value = color;
+    await prefs.setInt('bead_color', color.value);
+  }
+
+  // حوار اختيار لون مخصص
+  _showColorPickerDialog() {
+    final List<Color> customPalette = [
+      Colors.red, Colors.pink, Colors.blue, Colors.lightBlue,
+      Colors.cyan, Colors.teal, Colors.green, Colors.lightGreen,
+      Colors.lime,
+      Colors.yellow, Colors.amber, Colors.orange, Colors.deepOrange,
+      Colors.brown, Colors.grey, Colors.blueGrey, Colors.black,
+    ];
+
+    showDialog(
+      context: context,
+      builder: (context) => LiquidGlassAlertDialog(
+        title: const Text('اختر لوناً للسبحة'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: GridView.builder(
+            shrinkWrap: true,
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 5, mainAxisSpacing: 10, crossAxisSpacing: 10),
+            itemCount: customPalette.length,
+            itemBuilder: (context, i) => GestureDetector(
+              onTap: () {
+                _changeBeadColor(customPalette[i]);
+                Navigator.pop(context);
+              },
+              child: CircleAvatar(backgroundColor: customPalette[i]),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final followsSystem = themeNotifier.value == ThemeMode.system;
+    final scheme = Theme.of(context).colorScheme;
+    return Scaffold(
+      appBar: AppBar(
+          flexibleSpace: const LiquidAppBarBackground(),
+        title: const Text('الإعدادات', style: TextStyle(fontWeight: FontWeight.w800)),
+        centerTitle: true,
+        backgroundColor: scheme.surface.withOpacity(0.94),
+      ),
+      body: LiquidGradientBackground(
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 18, 16, 32),
+          children: [
+            _settingsSection(
+              icon: Icons.palette_outlined,
+              title: 'المظهر والتخصيص',
+              children: [
+                ListTile(
+                  title: const Text('الوضع الليلي', style: TextStyle(fontWeight: FontWeight.bold)),
+                  subtitle: Text(followsSystem ? 'يتبع مظهر نظام الهاتف تلقائياً' : 'مظهر مضبوط يدوياً'),
+                  leading: Icon(isDark ? Icons.dark_mode : Icons.light_mode, color: scheme.primary),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (!followsSystem)
+                        IconButton(
+                          tooltip: 'استخدام مظهر النظام',
+                          onPressed: _useSystemTheme,
+                          icon: Icon(Icons.settings_brightness_outlined, color: scheme.primary),
+                        ),
+                      Ios27Switch(value: isDark, onChanged: _toggleTheme),
+                    ],
+                  ),
+                ),
+                ListTile(
+                  title: const Text('لوحة مفاتيح التطبيق', style: TextStyle(fontWeight: FontWeight.bold)),
+                  subtitle: const Text('استخدام لوحة مفاتيح عربية مخصصة في جميع حقول الكتابة'),
+                  leading: Icon(Icons.keyboard_alt_outlined, color: scheme.primary),
+                  trailing: Ios27Switch(value: customKeyboardNotifier.value, onChanged: _toggleCustomKeyboard),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 4, 18, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                        Text('حجم خط القرآن', style: TextStyle(fontWeight: FontWeight.bold, color: scheme.primary)),
+                        Text('${(_quranFontScale * 100).round()}%', style: TextStyle(color: scheme.onSurfaceVariant)),
+                      ]),
+                      Row(children: [
+                        const Icon(Icons.text_decrease, size: 18),
+                        Expanded(child: LiquidSlider(
+                          value: _quranFontScale,
+                          min: 1.0,
+                          max: 1.60,
+                          divisions: 12,
+                          label: '${(_quranFontScale * 100).round()}%',
+                          onChanged: _setQuranFontScale,
+                        )),
+                        const Icon(Icons.text_increase, size: 22),
+                      ]),
+                      Text('يكبر خط البرنامج بالكامل لمساعدة كبار السن وضعاف النظر', textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                        Text('شفافية الزجاج', style: TextStyle(fontWeight: FontWeight.bold, color: scheme.primary)),
+                        Text('${(_glassOpacity * 100).round()}%', style: TextStyle(color: scheme.onSurfaceVariant)),
+                      ]),
+                      LiquidSlider(
+                        value: _glassOpacity,
+                        min: 0.18,
+                        max: 0.78,
+                        divisions: 12,
+                        label: '${(_glassOpacity * 100).round()}%',
+                        onChanged: _setGlassOpacity,
+                      ),
+                      Text('يتحكم في وضوح جميع طبقات الزجاج في البار والكروت والقوائم', textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 14),
+                  child: Column(
+                    children: [
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: Text('لون السبحة', style: TextStyle(fontWeight: FontWeight.bold, color: scheme.primary)),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+                        _colorOption(const Color(0xFF5B9BD5)),
+                        _colorOption(const Color(0xFFF1C9D8)),
+                        _colorOption(const Color(0xFFFFD700)),
+                        _colorOption(const Color(0xFF607D8B)),
+                        GestureDetector(onTap: _showColorPickerDialog, child: CircleAvatar(radius: 18, backgroundColor: scheme.primary.withOpacity(0.14), child: Icon(Icons.add, size: 18, color: scheme.primary))),
+                      ]),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            _settingsSection(
+              icon: Icons.notifications_active_outlined,
+              title: 'الإشعارات',
+              children: [
+                ListTile(
+                  title: const Text('تفعيل الأذان التلقائي', style: TextStyle(fontWeight: FontWeight.bold)),
+                  subtitle: const Text('تنبيه بصوت الأذان عند دخول وقت كل صلاة'),
+                  leading: Icon(Icons.notifications_active, color: scheme.primary),
+                  trailing: Ios27Switch(value: _adhanEnabled, onChanged: _toggleAdhan),
+                ),
+                ListTile(
+                  title: const Text('إشعارات أذكار الصباح'),
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('تنبيه يومي'),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          TextButton(
+                            onPressed: () => _pickReminderTime(
+                              label: 'أذكار الصباح', key: 'morning_notif', hour: _morningHour, minute: _morningMinute,
+                              enabled: _morningNotifEnabled,
+                              updateState: (h, m) { _morningHour = h; _morningMinute = m; },
+                              reschedule: (h, m) => _rescheduleDaily(100, 'أذكار الصباح', 'حان وقت قراءة أذكار الصباح', h, m),
+                            ),
+                            child: Text(_formatReminderTime(_morningHour, _morningMinute)),
+                          ),
+                          LiquidIconButton(
+                            icon: Icons.share_outlined,
+                            tooltip: 'مشاركة تذكير أذكار الصباح',
+                            onPressed: () => _shareReminder('أذكار الصباح', 'حان وقت قراءة أذكار الصباح'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                  leading: Icon(Icons.wb_sunny_outlined, color: scheme.primary),
+                  trailing: Ios27Switch(value: _morningNotifEnabled, onChanged: _toggleMorningNotif),
+                ),
+                ListTile(
+                  title: const Text('إشعارات أذكار المساء'),
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('تنبيه يومي'),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          TextButton(
+                            onPressed: () => _pickReminderTime(
+                              label: 'أذكار المساء', key: 'evening_notif', hour: _eveningHour, minute: _eveningMinute,
+                              enabled: _eveningNotifEnabled,
+                              updateState: (h, m) { _eveningHour = h; _eveningMinute = m; },
+                              reschedule: (h, m) => _rescheduleDaily(101, 'أذكار المساء', 'حان وقت قراءة أذكار المساء', h, m),
+                            ),
+                            child: Text(_formatReminderTime(_eveningHour, _eveningMinute)),
+                          ),
+                          LiquidIconButton(
+                            icon: Icons.share_outlined,
+                            tooltip: 'مشاركة تذكير أذكار المساء',
+                            onPressed: () => _shareReminder('أذكار المساء', 'حان وقت قراءة أذكار المساء'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                  leading: Icon(Icons.nightlight_outlined, color: scheme.primary),
+                  trailing: Ios27Switch(value: _eveningNotifEnabled, onChanged: _toggleEveningNotif),
+                ),
+                ListTile(
+                  title: const Text('تذكير بصيام الاثنين والخميس'),
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('كل أحد وأربعاء'),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          TextButton(
+                            onPressed: () => _pickReminderTime(
+                              label: 'تذكير الصيام', key: 'fasting_notif', hour: _fastingHour, minute: _fastingMinute,
+                              enabled: _fastingNotifEnabled,
+                              updateState: (h, m) { _fastingHour = h; _fastingMinute = m; },
+                              reschedule: _rescheduleFasting,
+                            ),
+                            child: Text(_formatReminderTime(_fastingHour, _fastingMinute)),
+                          ),
+                          LiquidIconButton(
+                            icon: Icons.share_outlined,
+                            tint: _fastingShareAvailable() ? scheme.primary : scheme.onSurface.withOpacity(0.28),
+                            tooltip: _fastingShareAvailable() ? 'مشاركة تذكير الصيام' : 'تفتح المشاركة عند وقت التذكير',
+                            onPressed: _fastingShareAvailable() ? () => _shareReminder('تذكير الصيام', _fastingShareMessage()) : null,
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                  leading: Icon(Icons.event_available_outlined, color: scheme.primary),
+                  trailing: Ios27Switch(value: _fastingNotifEnabled, onChanged: _toggleFastingNotif),
+                ),
+                ListTile(
+                  title: const Text('تذكير بسنن يوم الجمعة'),
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('كل خميس'),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          TextButton(
+                            onPressed: () => _pickReminderTime(
+                              label: 'تذكير الجمعة', key: 'friday_notif', hour: _fridayHour, minute: _fridayMinute,
+                              enabled: _fridayNotifEnabled,
+                              updateState: (h, m) { _fridayHour = h; _fridayMinute = m; },
+                              reschedule: _rescheduleFriday,
+                            ),
+                            child: Text(_formatReminderTime(_fridayHour, _fridayMinute)),
+                          ),
+                          LiquidIconButton(
+                            icon: Icons.share_outlined,
+                            tint: _fridayShareAvailable() ? scheme.primary : scheme.onSurface.withOpacity(0.28),
+                            tooltip: _fridayShareAvailable() ? 'مشاركة تذكير الجمعة' : 'تفتح المشاركة يوم الخميس',
+                            onPressed: _fridayShareAvailable() ? () => _shareReminder('تذكير الجمعة', _fridayShareMessage()) : null,
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                  leading: Icon(Icons.mosque_outlined, color: scheme.primary),
+                  trailing: Ios27Switch(value: _fridayNotifEnabled, onChanged: _toggleFridayNotif),
+                ),
+                ListTile(
+                  title: const Text('تذكير الأيام البيض'),
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('يوم 13 و14 و15 من كل شهر هجري'),
+                      TextButton(
+                        onPressed: () => _pickReminderTime(
+                          label: 'الأيام البيض', key: 'white_days_notif', hour: _whiteDaysHour, minute: _whiteDaysMinute,
+                          enabled: _whiteDaysNotifEnabled,
+                          updateState: (h, m) { _whiteDaysHour = h; _whiteDaysMinute = m; },
+                          reschedule: (h, m) async {
+                            await flutterLocalNotificationsPlugin.cancel(110);
+                            final home = context.findAncestorStateOfType<_HomeScreenState>();
+                            if (home != null) await home._scheduleWhiteDaysNotifications(h, m);
+                          },
+                        ),
+                        child: Text(_formatReminderTime(_whiteDaysHour, _whiteDaysMinute)),
+                      ),
+                    ],
+                  ),
+                  leading: Icon(Icons.brightness_5_outlined, color: scheme.primary),
+                  trailing: Ios27Switch(value: _whiteDaysNotifEnabled, onChanged: _toggleWhiteDaysNotif),
+                ),
+              ],
+            ),
+            _settingsSection(
+              icon: Icons.info_outline,
+              title: 'حول التطبيق',
+              children: [
+                ListTile(
+                  title: const Text('عِبَادُ الرَّحْمَنِ', style: TextStyle(fontWeight: FontWeight.bold)),
+                  subtitle: const Text('رفيقك اليومي للقرآن والأذكار والصلاة\nBy Mostafa Soft', style: TextStyle(fontWeight: FontWeight.w600)),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _settingsSection({required IconData icon, required String title, required List<Widget> children}) {
+    final scheme = Theme.of(context).colorScheme;
+    return LiquidGlass(
+      margin: const EdgeInsets.only(bottom: 16),
+      padding: EdgeInsets.zero,
+      borderRadius: BorderRadius.circular(24),
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 16, 18, 8),
+            child: Row(children: [Icon(icon, color: scheme.primary), const SizedBox(width: 10), Text(title, style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: scheme.primary))]),
+          ),
+          ...children,
+        ],
+      ),
+    );
+  }
+
+  Widget _colorOption(Color color) {
+    return GestureDetector(
+      onTap: () => _changeBeadColor(color),
+      child: ValueListenableBuilder<Color>(
+        valueListenable: beadColorNotifier,
+        builder: (context, activeColor, _) {
+          return CircleAvatar(
+            radius: 18,
+            backgroundColor: color,
+            child: activeColor == color ? const Icon(Icons.check, color: Colors.white, size: 20) : null,
+          );
+        },
+      ),
+    );
+  }
+}
+
+class RawatibScreen extends StatefulWidget {
+  const RawatibScreen({super.key});
+
+  @override
+  State<RawatibScreen> createState() => _RawatibScreenState();
+}
+
+class _RawatibScreenState extends State<RawatibScreen> {
+  Map<String, bool> _rawatibStatus = {};
+
+  List<Map<String, dynamic>> get _currentSunan {
+    final isFriday = DateTime.now().weekday == DateTime.friday;
+    if (isFriday) {
+      return [
+        {'name': "سنة الفجر", 'desc': "2 ركعة قبل الفريضة", 'id': 'fajr_pre', 'rakahs': 2},
+        {'name': "سنة الجمعة", 'desc': "2 ركعة بعد الصلاة (1)", 'id': 'jumuah_post1', 'rakahs': 2},
+        {'name': "سنة الجمعة", 'desc': "2 ركعة بعد الصلاة (2)", 'id': 'jumuah_post2', 'rakahs': 2},
+        {'name': "سنة المغرب", 'desc': "2 ركعة بعد الفريضة", 'id': 'maghrib_post', 'rakahs': 2},
+        {'name': "سنة العشاء", 'desc': "2 ركعة بعد الفريضة", 'id': 'isha_post', 'rakahs': 2},
+      ];
+    }
+    return [
+      {'name': "سنة الفجر", 'desc': "2 ركعة قبل الفريضة", 'id': 'fajr_pre', 'rakahs': 2},
+      {'name': "سنة الظهر", 'desc': "4 ركعات قبل (2+2)", 'id': 'dhuhr_pre', 'rakahs': 4},
+      {'name': "سنة الظهر", 'desc': "2 ركعة بعد الفريضة", 'id': 'dhuhr_post', 'rakahs': 2},
+      {'name': "سنة المغرب", 'desc': "2 ركعة بعد الفريضة", 'id': 'maghrib_post', 'rakahs': 2},
+      {'name': "سنة العشاء", 'desc': "2 ركعة بعد الفريضة", 'id': 'isha_post', 'rakahs': 2},
+    ];
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _loadStatus();
+  }
+
+  _loadStatus() async {
+    final prefs = await SharedPreferences.getInstance();
+    final today = DateFormat('yyyy-MM-dd').format(DateTime.now());
+    setState(() {
+      for (var s in _currentSunan) {
+        _rawatibStatus[s['id']] = prefs.getBool('rawatib_${s['id']}_$today') ?? false;
+      }
+    });
+  }
+
+  _toggleSunna(String id, bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    final today = DateFormat('yyyy-MM-dd').format(DateTime.now());
+    await prefs.setBool('rawatib_${id}_$today', value);
+    setState(() => _rawatibStatus[id] = value);
+    if (value) HapticFeedback.mediumImpact();
+  }
+
+  int _calculateTotalRakahs() {
+    int total = 0;
+    for (var sunna in _currentSunan) {
+      if (_rawatibStatus[sunna['id']] == true) {
+        total += (sunna['rakahs'] as int);
+      }
+    }
+    return total;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(flexibleSpace: const LiquidAppBarBackground(), title: const Text('السنن الرواتب'), backgroundColor: Colors.transparent),
+      body: LiquidGradientBackground(child: Column(
+        children: [
+          LiquidGlass(
+            margin: const EdgeInsets.all(15),
+            padding: const EdgeInsets.all(20),
+            borderRadius: BorderRadius.circular(24),
+            child: const Text(
+              'قال رسول الله ﷺ: "من صلى في يوم وليلة ثنتي عشرة ركعة بني له بيت في الجنة"',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Color(0xFF5B9BD5), fontWeight: FontWeight.bold, fontSize: 16),
+            ),
+          ),
+          Expanded(
+            child: ListView.builder(
+              padding: const EdgeInsets.symmetric(horizontal: 15),
+              itemCount: _currentSunan.length,
+              itemBuilder: (context, index) {
+                final sunna = _currentSunan[index];
+                final isDone = _rawatibStatus[sunna['id']] ?? false;
+                return LiquidGlass(
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: EdgeInsets.zero,
+                  tint: isDone ? Theme.of(context).colorScheme.primary : null,
+                  borderRadius: BorderRadius.circular(23),
+                  child: CheckboxListTile(
+                    title: Text(sunna['name'], style: TextStyle(fontWeight: FontWeight.bold, decoration: isDone ? TextDecoration.lineThrough : null)),
+                    subtitle: Text(sunna['desc']),
+                    value: isDone,
+                    activeColor: Theme.of(context).colorScheme.primary,
+                    onChanged: (val) => _toggleSunna(sunna['id'], val!),
+                    secondary: Icon(Icons.mosque_outlined, color: Theme.of(context).colorScheme.primary),
+                  ),
+                );
+              },
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(20.0),
+            child: Text('إجمالي ركعات السنن اليوم: ${_calculateTotalRakahs()}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.grey, fontSize: 16)),
+          )
+        ],
+      )),
+    );
+  }
+}
+
+class TasbihScreen extends StatefulWidget {
+  const TasbihScreen({super.key});
+  @override
+  State<TasbihScreen> createState() => _TasbihScreenState();
+}
+
+class _TasbihScreenState extends State<TasbihScreen> {
+  List<Map<String, dynamic>> _tasbihs = [];
+  int _currentIndex = 0;
+  final ScrollController _scrollController = ScrollController();
+  late PageController _dhikrPageController; // متحكم لتقليب الأذكار يميناً ويساراً
+  double _dragOffset = 0; // لمتابعة مسافة السحب
+
+  @override
+  void initState() {
+    super.initState();
+    _dhikrPageController = PageController(initialPage: _currentIndex);
+    _loadTasbihs();
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    _dhikrPageController.dispose();
+    super.dispose();
+  }
+
+  _loadTasbihs() async {
+    final prefs = await SharedPreferences.getInstance();
+    String? saved = prefs.getString('custom_tasbih_list');
+    if (saved != null) {
+      setState(() {
+        _tasbihs = List<Map<String, dynamic>>.from(json.decode(saved));
+      });
+    } else {
+      // القيم الافتراضية عند أول تشغيل فقط
+      setState(() {
+        _tasbihs = [
+          {'text': "سبحان الله", 'target': 33, 'count': 0},
+          {'text': "الحمد لله", 'target': 33, 'count': 0},
+          {'text': "الله أكبر", 'target': 34, 'count': 0},
+        ];
+      });
+    }
+  }
+
+  // دالة لحفظ القائمة بالكامل (بما في ذلك الأذكار الجديدة والعدادات)
+  _saveTasbihs() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('custom_tasbih_list', json.encode(_tasbihs));
+  }
+
+  _onTap() {
+    if (_tasbihs.isEmpty) return;
+    if (_tasbihs[_currentIndex]['count'] < _tasbihs[_currentIndex]['target']) {
+      setState(() {
+        _tasbihs[_currentIndex]['count']++;
+      });
+      _saveTasbihs(); // حفظ التقدم في العداد
+      HapticFeedback.mediumImpact();
+      _scrollController.animateTo(
+        _tasbihs[_currentIndex]['count'] * 80.0, // تم تعديل الخطوة لتطابق العرض الكلي للحبة (65 + هوامش)
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeOutBack,
+      );
+    }
+  }
+
+  _onHorizontalDragUpdate(DragUpdateDetails details) {
+    setState(() {
+      // السحب لليمين (موجب) يحرك الحبة النشطة باتجاه كومة المعدود على اليمين
+      _dragOffset += details.primaryDelta!;
+      if (_dragOffset < 0) _dragOffset = 0; // منع السحب للعكس
+    });
+  }
+
+  _onHorizontalDragEnd(DragEndDetails details) {
+    if (_dragOffset > 70) _onTap(); // سحب كافٍ لإتمام العد
+    setState(() => _dragOffset = 0); // إعادة المسافة للصفر
+  }
+
+  _reset() {
+    if (_tasbihs.isEmpty) return;
+    setState(() => _tasbihs[_currentIndex]['count'] = 0);
+    _saveTasbihs(); // حفظ التصفير
+    _scrollController.jumpTo(0);
+  }
+
+  _next() {
+    if (_tasbihs.isEmpty) return;
+    int nextIndex = (_currentIndex + 1) % _tasbihs.length;
+    _dhikrPageController.animateToPage(
+      nextIndex,
+      duration: const Duration(milliseconds: 300),
+      curve: Curves.easeInOut,
+    );
+    _scrollController.jumpTo(_tasbihs[nextIndex]['count'] * 80.0); // مزامنة فورية عند التنقل
+  }
+
+  _deleteCurrentDhikr() {
+    if (_tasbihs.length <= 1) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('يجب أن يكون هناك ذكر واحد على الأقل في القائمة')),
+      );
+      return;
+    }
+
+    showDialog(
+      context: context,
+      builder: (context) => LiquidGlassAlertDialog(
+        title: const Text('حذف الذكر'),
+        content: Text('هل أنت متأكد من حذف "${_tasbihs[_currentIndex]['text']}"؟'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('إلغاء')),
+          ElevatedButton(
+            onPressed: () {
+              int indexToRemove = _currentIndex;
+              Navigator.pop(context);
+              setState(() {
+                _tasbihs.removeAt(indexToRemove);
+                if (_currentIndex >= _tasbihs.length) _currentIndex = _tasbihs.length - 1;
+              });
+              _saveTasbihs();
+              _dhikrPageController.jumpToPage(_currentIndex);
+            },
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
+            child: const Text('حذف'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  _showAddDialog() {
+    String text = "";
+    int target = 33;
+    showDialog(
+      context: context,
+      builder: (context) => LiquidGlassAlertDialog(
+        title: const Text('إضافة ذكر جديد'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(decoration: const InputDecoration(labelText: 'الذكر'), onChanged: (v) => text = v),
+              TextField(decoration: const InputDecoration(labelText: 'العدد المستهدف'), keyboardType: TextInputType.number, onChanged: (v) => target = int.tryParse(v) ?? 33),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('إلغاء')),
+          ElevatedButton(onPressed: () {
+            if (text.isNotEmpty) {
+              setState(() => _tasbihs.add({'text': text, 'target': target, 'count': 0}));
+              _saveTasbihs(); // حفظ القائمة بعد الإضافة مباشرة
+              Navigator.pop(context);
+            }
+          }, child: const Text('حفظ')),
+        ],
+      )
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_tasbihs.isEmpty) return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    
+    final current = _tasbihs[_currentIndex];
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return Scaffold(
+      appBar: AppBar(
+          flexibleSpace: const LiquidAppBarBackground(),
+        title: const Text('السبحة الإلكترونية'),
+        backgroundColor: Colors.transparent,
+        foregroundColor: null,
+        actions: [
+          LiquidIconButton(icon: Icons.delete_outline, tint: Colors.red, onPressed: _deleteCurrentDhikr, tooltip: 'حذف الذكر الحالي'),
+          LiquidIconButton(icon: Icons.refresh, onPressed: _reset, tooltip: 'تصفير العداد'),
+        ],
+      ),
+      resizeToAvoidBottomInset: false, // منع انكماش محتوى الشاشة عند ظهور الكيبورد
+      body: LiquidGradientBackground(child: Column(
+        children: [
+          const SizedBox(height: 30),
+          SizedBox(
+            height: 80, // مساحة كافية للذكر
+            child: PageView.builder(
+              controller: _dhikrPageController,
+              itemCount: _tasbihs.length,
+              onPageChanged: (index) {
+                setState(() => _currentIndex = index);
+                // مزامنة السبحة مع عداد الذكر المختار
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (_scrollController.hasClients) {
+                    _scrollController.jumpTo(_tasbihs[index]['count'] * 80.0);
+                  }
+                });
+              },
+              itemBuilder: (context, index) {
+                return Center(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 30),
+                    child: LiquidGlass(
+                      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                      borderRadius: BorderRadius.circular(22),
+                      child: Text(
+                      _tasbihs[index]['text'], 
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: Theme.of(context).colorScheme.primary)
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Text("${current['count']}", style: TextStyle(fontSize: 80, fontWeight: FontWeight.w900, color: isDark ? Colors.white : Colors.black87)),
+              Text(" / ${current['target']}", style: const TextStyle(fontSize: 24, color: Colors.grey)),
+            ],
+          ),
+          const Spacer(),
+          SizedBox(
+            height: 150,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                // الخيط (Thread)
+                Container(
+                  height: 6, width: double.infinity,
+                  decoration: BoxDecoration(
+                    color: isDark ? Colors.grey.shade800 : Colors.grey.shade300,
+                    boxShadow: const [BoxShadow(color: Colors.black12, blurRadius: 2, offset: Offset(0, 2))]
+                  ),
+                ),
+                // الحبات (Beads)
+                ValueListenableBuilder<Color>(
+                  valueListenable: beadColorNotifier,
+                  builder: (context, activeColor, _) {
+                    return GestureDetector(
+                      onHorizontalDragUpdate: _onHorizontalDragUpdate,
+                      onHorizontalDragEnd: _onHorizontalDragEnd,
+                      onTap: _onTap,
+                      child: ListView.builder(
+                        controller: _scrollController,
+                        scrollDirection: Axis.horizontal,
+                        physics: const NeverScrollableScrollPhysics(),
+                        cacheExtent: 2000, // ضمان عدم اختفاء الحبات البعيدة عن المركز
+                        // في بيئة RTL: false تجعل index 0 يبدأ من اليمين تماماً كالويب
+                        reverse: false, 
+                        // إضافة حواف تسمح للحبة الأولى والأخيرة بالوصول للمنتصف
+                        padding: EdgeInsets.symmetric(horizontal: MediaQuery.of(context).size.width / 2 - 32.5),
+                        itemCount: current['target'],
+                        itemBuilder: (context, index) {
+                          bool isCounted = index < current['count'];
+                          bool isActive = index == current['count'];
+                          return Center(
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 300),
+                              margin: EdgeInsets.only(
+                                left: 7.5, 
+                                // الفجوة تظهر يمين الحبة النشطة لتفصلها عن المعدود (الذي على اليمين)
+                                right: isActive ? (60.0 + _dragOffset) : 7.5
+                              ),
+                              width: 65, height: 85, // تم تكبير حجم الحبة
+                              // المعدود يصغر ويبهت، والنشط يكبر ويتوهج
+                              transform: Matrix4.identity().scaled(isActive ? 1.25 : (isCounted ? 0.8 : 1.0)),
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle, // شكل دائري أكثر واقعية
+                                border: Border.all(
+                                  color: isCounted ? activeColor.withOpacity(0.2) : activeColor.withOpacity(0.6),
+                                  width: 1.5,
+                                ),
+                                gradient: RadialGradient(
+                                  center: const Alignment(-0.35, -0.35), // نقطة تسلط الضوء
+                                  radius: 0.85,
+                                  colors: isCounted 
+                                    ? [activeColor.withOpacity(0.02), activeColor.withOpacity(0.1), activeColor.withOpacity(0.2)]
+                                    : [
+                                        Color.lerp(activeColor, Colors.white, 0.8)!, // لمعة الرخام القوية
+                                        activeColor, // لون الحبة الأساسي
+                                        Color.lerp(activeColor, Colors.black, isDark ? 0.2 : 0.4)!, // عمق الظل
+                                      ],
+                                  stops: const [0.1, 0.5, 0.9],
+                                ),
+                                boxShadow: [
+                                  // ظل الجسم الأساسي
+                                  if (!isCounted)
+                                    BoxShadow(
+                                      color: Colors.black.withOpacity(isDark ? 0.5 : 0.25),
+                                      blurRadius: 10,
+                                      spreadRadius: 1,
+                                      offset: const Offset(3, 5),
+                                    ),
+                                  // تأثير التوهج (Glow) في الوضع الداكن أو للحبة النشطة
+                                  if (isActive) 
+                                    BoxShadow(
+                                      color: activeColor.withOpacity(isDark ? 0.6 : 0.4),
+                                      blurRadius: isDark ? 25 : 15,
+                                      spreadRadius: isDark ? 4 : 2,
+                                    )
+                                  else if (isDark && !isCounted) // توهج خفيف لباقي الحبات في الظلام
+                                    BoxShadow(color: activeColor.withOpacity(0.1), blurRadius: 8),
+                                ],
+                              ),
+                              child: isCounted ? Icon(Icons.check, color: activeColor.withOpacity(0.4), size: 20) : null,
+                            ),
+                          );
+                        },
+                      ),
+                    );
+                  }
+                ),
+              ],
+            ),
+          ),
+          const Spacer(),
+          Padding(
+            padding: const EdgeInsets.all(20.0),
+            child: Row(
+              children: [
+                Expanded(
+                  child: LiquidGlassButton(
+                    onPressed: _next,
+                    child: const Text('الذكر التالي'),
+                  ),
+                ),
+                const SizedBox(width: 15),
+                Expanded(
+                  child: LiquidGlassButton(
+                    onPressed: _showAddDialog,
+                    child: const Text('إضافة ذكر'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 20),
+        ],
+      )),
+    );
+  }
+}
